@@ -7,3 +7,19 @@
 - `w.fsTreeFolder(fd)` 省略第 2 參數:1.9.79 以前只列第 1 層,1.9.80 起窮舉全部層級;給數字拋 `invalid opt: must be an object`.重盤時「省略」之意義前後相反,須逐處判斷本意.
 - 本庫 log 檔直接位於 `logFd` 下(`src/WBatch.mjs:177-178`),範例與測試取列舉結果最後一項為 log 檔;改為 `{ levelLimit: 1 }` 以明示層數(此夾具下兩種寫法結果相同).
 - 測試執行之 `bin/wbat.exe` 為編譯產物,不隨 wsemi 升版而變;測試通過只證明讀回 log 之測試碼可用,不證明新版 wsemi 已進入 exe.
+
+## 寫 log 失敗使 Promise 懸置與模組級設定殘留(2026-12-06,排程第 951 項③)
+
+- 舊版 `core(inp).then(寫log; pm.resolve).catch(寫log; pm.reject)`:寫 log 在 `.then` 內拋錯時,錯誤落入其後之 `.catch`,該處再寫 log 又拋,`pm` 兩條路皆未走到而永不落定,並另生 unhandledRejection.根因是「工作之成敗」與「寫 log」處於同一條 promise 鏈;改為先 `try { await core }` 取得成敗,寫 log 於其後且不拋錯.
+- 舊版以「`logFd` 為既有檔案」可重現;新版因入口檢測先拒,**同一路徑已無法重現執行期寫 log 失敗**.要測執行期失敗,須讓 `logFd` 在入口檢測之後才變為檔案:①工作項(`node -e` 寫檔)於執行中建立該檔;②讀取設定項時觸發之 Proxy 陷阱先建檔再拋錯(使錯誤路徑之寫 log 失敗,且不依賴實作之同步或非同步時序);③`logFd` 之祖先為既有檔案(入口檢測只判 `logFd` 本身);④`logFd` 含 NUL.
+- log 檔名之時間只到秒(`now2strp()`),同一秒內第二個 log 會覆蓋同名檔:以「檔案數」判斷第二次呼叫有無寫 log 會假綠(舊版殘留之寫入蓋掉同名檔,數量仍為 1);改以 `console.log` 之 `output <type> to:` 行計次.
+- `pmSeries` 對陣列與一般物件皆可迭代(物件取其值),設定檔若寫成物件亦可運作;改為先掃描設定項再執行工作項時,兩段皆以 `pmSeries` 迭代以保留此語意,不自寫迴圈(`_pmReadItems` 為 wsemi 內部模組,不可引用).
+- wsemi `getErrorMessage` 會遮蔽 Node 錯誤之路徑與系統呼叫細節(`ENOENT: ... open '<路徑>'` → `operation failed (code ENOENT)`),`console.error` 之回報因此不帶路徑,與成功時之 `output ... to: <絕對路徑>` 不同;要路徑時自行另印.
+- `fsWriteText` 自建上層資料夾,失敗回 `{ error }` 不拋錯;舊版之 `fsIsFolder`＋`fsCreateFolder` 前置已不需要(其回傳值原本也被忽略).
+- 敵意輸入之案(已撤銷之 Proxy 作為設定項)是目前唯一能令 `core` 拋錯而取得設定之路徑:設定檔／陣列之合法輸入下 `execProcess` 之失敗皆就地收進 `msg`.
+
+## 設定檔內容之形狀檢測(2026-12-06,排程第 951 項③續)
+
+- 舊版只對**行內**輸入以 `isearr` 檢測;設定檔讀入後不檢,直接交 `pmSeries`:`[]`、`{}` 得 resolve(只有 `finish at`)、`[null]`/`['']`/`[{}]` 得 resolve 並記 `invalid prog`、以鍵對應各項之物件映射(`pmSeries` 對一般物件取其值迭代)**會真的執行各項**、字串/數字/`null`/布林得 `pmSeries` 之 `invalid rs: must be an array or an object`.統一為 `core` 單一位置之 `isearr(s)`.
+- wsemi `isearr` 把「只含一個空元素之陣列」(`[null]`、`['']`、`[{}]`、`[undefined]`、`[[]]`、`[NaN]`)當空陣列,故這幾種形狀行內與設定檔一律拒;兩個以上元素(如 `[1,'a']`)不論元素為何皆為有效陣列,元素層級之無效由 `invalid prog` 記錄.
+- 讀檔與解析之失敗訊息(`input path is not file`、JSON5 解析錯誤)先於形狀檢測,不併入同一固定訊息.
