@@ -50,24 +50,18 @@ import path from 'path'
 import fs from 'fs'
 import JSON5 from 'json5'
 import get from 'lodash-es/get.js'
-import genPm from 'wsemi/src/genPm.mjs'
 import isearr from 'wsemi/src/isearr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
 import pmSeries from 'wsemi/src/pmSeries.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
-import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
+import fsWriteText from 'wsemi/src/fsWriteText.mjs'
+import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
 import now2str from 'wsemi/src/now2str.mjs'
 import now2strp from 'wsemi/src/now2strp.mjs'
 import strright from 'wsemi/src/strright.mjs'
 import o2j from 'wsemi/src/o2j.mjs'
-import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
 import execProcess from 'wsemi/src/execProcess.mjs'
-
-
-let logFd = '' //若由排程呼叫且不給logFd絕對路徑時, 預設是位於C:\Windows\system32
-let logWhenSuccess = false
-let logWhenError = true
 
 
 async function readSetting(fpSetting) {
@@ -99,9 +93,21 @@ async function readSetting(fpSetting) {
 /**
  * 背景執行程序
  *
+ * 輸入為由設定項與工作項組成之陣列(或內容為此陣列之JSON5設定檔路徑字串)，先依序處理全部設定項，再依序執行全部工作項(循序，一項完成才執行下一項)。
+ * 設定檔之內容與行內陣列走同一檢測(單一位置，先於任何設定之套用與工作之執行)：須為非空陣列，空陣列、僅含空元素之單項陣列(如[null]、[''])、非陣列之值(物件含空物件與以鍵對應各項之物件映射、字串、數字、null、布林)皆為無效，整體以同一固定訊息'input is not a string for path of json file or not an array for settings' reject；元素層級之無效(非物件、prog無效)不使整體reject，記入'invalid prog'。
+ * 設定項為{ settings: { logFd, logWhenSuccess, logWhenError } }，工作項為{ prog, args }，prog為非空字串之程式名稱，args為字串或字串陣列，執行失敗之工作項以錯誤文字記入回傳訊息而不使整體失敗，無效之prog(非非空字串)記入'invalid prog'。
+ * 設定每次呼叫各自持有，前次呼叫之設定不會殘留至下次，同時進行之多次呼叫亦不互相影響；未給設定者取預設(不寫log)。
+ * 設定項之logFd為寫入目標，給了(非undefined與null)即須為非空字串且不得為既有之檔案，否則整體reject固定訊息(不帶輸入值)，且先於任何工作之執行(含置於工作項之後之設定項)。logFd之相對路徑以執行時之工作目錄為基準(由排程呼叫時常為系統資料夾，故建議給絕對路徑)。
+ * logWhenSuccess、logWhenError給了而非布林者視為未給(沿用前一設定項之值或預設)。
+ * 寫log之失敗(如logFd於執行期間變為檔案、無寫入權限)與工作之成敗分開：工作已執行完畢，故失敗不改變回傳或reject之內容，不使Promise懸置，只以console.error回報'failed to output &lt;類型>: &lt;原因>'(回報本身拋錯亦不外拋)；寫入成功時以console.log印出'output &lt;類型> to: &lt;絕對路徑>'。
+ * 呼叫因設定無效(如logFd無效)而reject時，若在其之前已套用有效之logFd且logWhenError不為false，該次reject仍會寫error log至該前一設定項之資料夾。
+ *
  * @class
  * @param {Array|String} inp 輸入設定陣列或設定檔名稱字串
- * @returns {Promise} 回傳Promise，revolve回傳成功訊息，reject回傳錯誤訊息
+ * @param {Object} [inp[].settings] 設定項，內含鍵logFd(寫入log之資料夾路徑，預設不寫log，不存在時自動建立)、logWhenSuccess(布林，成功時是否寫log，預設false)、logWhenError(布林，失敗時是否寫log，預設true)
+ * @param {String} [inp[].prog] 工作項，執行之程式名稱
+ * @param {String|Array} [inp[].args] 工作項，執行之參數，字串視為單一參數，多參數須給陣列
+ * @returns {Promise} 回傳Promise，revolve回傳成功訊息(陣列，依序為各工作項之輸出與結尾'finish at ...'之完成時間)，reject回傳錯誤訊息(輸入或設定檔內容之形狀無效、設定檔無法讀取或解析、logFd無效等)
  * @example
  *
  * let inp = [
@@ -123,17 +129,38 @@ async function readSetting(fpSetting) {
  */
 async function WBatch(inp) {
 
-    async function core(inp) {
-        let s
+    //cfg, 本次呼叫專屬之設定, 不使用模組級變數: 前次呼叫之設定不殘留至下次, 同時進行之呼叫亦不互相覆蓋
+    let cfg = {
+        logFd: '', //預設不寫log, 若由排程呼叫且不給logFd絕對路徑時, 相對路徑之基準是執行時之工作目錄(如C:\Windows\system32)
+        logWhenSuccess: false,
+        logWhenError: true,
+    }
 
-        //check
-        if (isearr(inp)) {
-            s = inp
+    function chkLogFd(v) {
+
+        //logFd是寫入目標, 給了而無效即拒絕(不改用預設, 見輸入參數之檢測機制之安全相關opt), 訊息不帶輸入值
+        if (!isestr(v)) {
+            return 'invalid settings.logFd: must be a non-empty string'
         }
-        else if (isestr(inp)) {
+
+        //既有之檔案不可能作為資料夾使用, 先拒絕, 避免工作執行完畢才發現寫不出log
+        if (fsIsFile(v)) {
+            return 'invalid settings.logFd: must be a folder path, not an existing file'
+        }
+
+        return ''
+    }
+
+    async function core(inp) {
+
+        //s, 設定檔路徑字串先讀入其內容, 行內輸入即其本身
+        let s = inp
+        if (isestr(inp)) {
             s = await readSetting(inp)
         }
-        else {
+
+        //check, 單一位置: 無論來自行內或設定檔, 皆須為非空陣列, 不符以同一固定訊息拒絕, 先於任何設定之套用與工作之執行
+        if (!isearr(s)) {
             return Promise.reject('input is not a string for path of json file or not an array for settings')
         }
 
@@ -141,33 +168,43 @@ async function WBatch(inp) {
         let msg = []
         try {
 
-            //pmSeries, 需循序操作
+            //settings, 先循序掃描全部項目: 設定項套用至cfg並檢測logFd(無效即拒絕), 工作項留待其後執行, 使檢測先於任何工作之執行(含置於工作項之後之設定項)
+            let vs = []
             await pmSeries(s, async (v) => {
 
                 //settings
                 let settings = get(v, 'settings', null)
-                if (settings !== null) {
-
-                    //logFd
-                    let _logFd = get(settings, 'logFd', null)
-                    if (isestr(_logFd)) {
-                        logFd = _logFd
-                    }
-
-                    //logWhenSuccess
-                    let _logWhenSuccess = get(settings, 'logWhenSuccess', null)
-                    if (isbol(_logWhenSuccess)) {
-                        logWhenSuccess = _logWhenSuccess
-                    }
-
-                    //logWhenError
-                    let _logWhenError = get(settings, 'logWhenError', null)
-                    if (isbol(_logWhenError)) {
-                        logWhenError = _logWhenError
-                    }
-
+                if (settings === null) {
+                    vs.push(v)
                     return
                 }
+
+                //logFd
+                let _logFd = get(settings, 'logFd', null)
+                if (_logFd !== null) {
+                    let msgErr = chkLogFd(_logFd)
+                    if (msgErr !== '') {
+                        return Promise.reject(msgErr)
+                    }
+                    cfg.logFd = _logFd
+                }
+
+                //logWhenSuccess
+                let _logWhenSuccess = get(settings, 'logWhenSuccess', null)
+                if (isbol(_logWhenSuccess)) {
+                    cfg.logWhenSuccess = _logWhenSuccess
+                }
+
+                //logWhenError
+                let _logWhenError = get(settings, 'logWhenError', null)
+                if (isbol(_logWhenError)) {
+                    cfg.logWhenError = _logWhenError
+                }
+
+            })
+
+            //pmSeries, 需循序操作
+            await pmSeries(vs, async (v) => {
 
                 //prog
                 let prog = get(v, 'prog', '')
@@ -208,53 +245,79 @@ async function WBatch(inp) {
     }
 
     function logMsg(type, msg) {
-        if (logFd !== '') {
+        if (cfg.logFd === '') {
+            return
+        }
 
-            //logFd
-            if (strright(logFd, 1) !== path.sep) {
-                logFd += path.sep
-            }
+        //寫log之失敗(含意外拋錯)只回報, 不外拋, 不改變工作之成敗與回傳值
+        let bErr = false
+        let errTemp = null
+        try {
 
-            //check
-            if (!fsIsFolder(logFd)) {
-                fsCreateFolder(logFd)
+            //fd
+            let fd = cfg.logFd
+            if (strright(fd, 1) !== path.sep) {
+                fd += path.sep
             }
 
             //fn
             let fn = `${type}-${now2strp()}.log`
-            fn = logFd + fn
-            console.log(`output ${type} to: ${path.resolve(fn)}`)
+            fn = fd + fn
+            let fp = path.resolve(fn)
 
-            //msg
-            msg = o2j(msg, true)
-
-            //write
-            fs.writeFileSync(fn, msg, 'utf8')
+            //write, 自動建立上層資料夾, 失敗時回傳error而不拋錯
+            let r = fsWriteText(fn, o2j(msg, true))
+            if (r.error) {
+                bErr = true
+                errTemp = r.error
+            }
+            else {
+                console.log(`output ${type} to: ${fp}`)
+            }
 
         }
+        catch (err) {
+            bErr = true
+            errTemp = err
+        }
+
+        //report, 回報本身亦不外拋(如console被呼叫端換成會拋錯者)
+        if (bErr) {
+            try {
+                console.error(`failed to output ${type}: ${getErrorMessage(errTemp)}`)
+            }
+            catch (err) {
+                //不處理
+            }
+        }
+
     }
 
-    //pm
-    let pm = genPm()
+    //core, 工作之成敗先於並獨立於寫log: 寫log於其後, 且不拋錯
+    let bErr = false
+    let r = null
+    try {
+        r = await core(inp)
+    }
+    catch (err) {
+        bErr = true
+        r = err
+    }
 
-    //core
-    core(inp)
-        .then((msg) => {
-            //console.log('then', msg)
-            if (logWhenSuccess) {
-                logMsg('success', msg)
-            }
-            pm.resolve(msg)
-        })
-        .catch((err) => {
-            //console.log('catch', err)
-            if (logWhenError) {
-                logMsg('error', err)
-            }
-            pm.reject(err)
-        })
+    //error
+    if (bErr) {
+        if (cfg.logWhenError) {
+            logMsg('error', r)
+        }
+        return Promise.reject(r)
+    }
 
-    return pm
+    //success
+    if (cfg.logWhenSuccess) {
+        logMsg('success', r)
+    }
+
+    return r
 }
 
 
@@ -273,7 +336,7 @@ export default WBatch
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sat Dec 05 2026 15:38:11 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Sun Dec 06 2026 19:09:03 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
