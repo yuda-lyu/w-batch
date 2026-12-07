@@ -8,8 +8,23 @@ A batch tool.
 [![npm download](https://img.shields.io/npm/dm/w-batch.svg)](https://npmjs.org/package/w-batch) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-batch.svg)](https://www.jsdelivr.com/package/npm/w-batch)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-batch/WBatch.html).
+## 定位
+依設定檔批次執行外部程式並記錄log之工具
+
+## 何時用 / 不適用
+- 適用:以一個設定陣列或JSON5設定檔描述多個外部程式,依序執行並收集輸出
+- 適用:由作業系統排程呼叫(可編譯為執行檔),並可把執行結果(含失敗程式之錯誤文字)寫成log檔(須給`settings.logFd`與`logWhenSuccess: true`)
+- 不適用:本套件不含排程器,各程式循序執行、不平行
+- 不適用:檔案備份與過期清理請用`w-backup`;排程任務之狀態紀錄與告警請用`w-sysstate`
+
+## API 一覽
+<!-- wpt:api:start files=WBatch.mjs -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WBatch | inp, [inp[].settings], [inp[].prog], [inp[].args] | 背景執行程序 |
+
+<!-- wpt:api:end -->
 
 ## Installation
 
@@ -23,6 +38,18 @@ npm i w-batch
 > **Run for windows:**
 ```
 path/to/wbat.exe path/to/setting.json
+```
+
+## 用法
+
+```alias
+import WBatch from 'w-batch'
+
+let msg = await WBatch([
+    { prog: 'node', args: '-v' },
+    { prog: 'node', args: ['-e', 'console.log(1 + 2)'] },
+])
+console.log(msg) //依序為各程式之輸出與完成時間
 ```
 
 ## Usage
@@ -72,3 +99,6 @@ The items below describe the changes relative to the previously published versio
 - A `logFd` that was given but is not a non-empty string (number, boolean, object, array, `''`), or is an existing file, now rejects before any program runs. Before, a non-string or empty `logFd` was ignored silently (no log was written), and an existing file made the Promise never settle (and raised an unhandled rejection) after the programs had run.
 - The content of a settings file is now checked in the same place and with the same message as an inline array (see Input shape). Before, a settings file holding `[]` or `{}` resolved with only `finish at <time>`, one holding `[null]`, `['']` or `[{}]` resolved with `invalid prog` and `finish at <time>`, a file holding an object that maps keys to items ran those items (an undocumented form, now rejected), and a file holding a string, number, `null` or boolean rejected with the message `invalid rs: must be an array or an object`, while the same values given inline rejected with `input is not a string for path of json file or not an array for settings`. Settings files should hold an array of items, as documented.
 - A failed log write no longer leaves the Promise pending: it is reported with `console.error` and the result of the batch is returned unchanged. The `output <type> to:` line is now printed after the file is written instead of before.
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-batch/WBatch.html).

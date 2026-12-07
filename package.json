@@ -1,14 +1,15 @@
 {
   "name": "w-batch",
-  "version": "1.0.81",
+  "version": "1.0.82",
+  "description": "依設定檔批次執行外部程式並記錄log之工具",
   "main": "dist/w-batch.umd.js",
   "dependencies": {
     "json5": "^2.2.3",
-    "wsemi": "^1.9.106"
+    "wsemi": "^1.9.107"
   },
   "devDependencies": {
     "postject": "^1.0.0-alpha.6",
-    "w-package-tools": "^1.1.36"
+    "w-package-tools": "^1.1.37"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
@@ -26,7 +27,11 @@
     "folders",
     "zip",
     "7z",
-    "nodejs"
+    "nodejs",
+    "batch",
+    "批次執行",
+    "child_process",
+    "log"
   ],
   "author": "yuda-lyu(semisphere)",
   "license": "MIT"
