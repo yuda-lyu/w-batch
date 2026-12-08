@@ -1,11 +1,11 @@
 {
   "name": "w-batch",
-  "version": "1.0.84",
+  "version": "1.0.85",
   "description": "依設定檔批次執行外部程式並記錄log之工具",
   "main": "dist/w-batch.umd.js",
   "dependencies": {
     "json5": "^2.2.3",
-    "wsemi": "^1.9.109"
+    "wsemi": "^1.9.110"
   },
   "devDependencies": {
     "postject": "^1.0.0-alpha.6",
