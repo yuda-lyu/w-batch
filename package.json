@@ -1,15 +1,15 @@
 {
   "name": "w-batch",
-  "version": "1.0.82",
+  "version": "1.0.83",
   "description": "依設定檔批次執行外部程式並記錄log之工具",
   "main": "dist/w-batch.umd.js",
   "dependencies": {
     "json5": "^2.2.3",
-    "wsemi": "^1.9.107"
+    "wsemi": "^1.9.108"
   },
   "devDependencies": {
     "postject": "^1.0.0-alpha.6",
-    "w-package-tools": "^1.1.37"
+    "w-package-tools": "^1.1.39"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",
