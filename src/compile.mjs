@@ -16,9 +16,10 @@ let argv = process.argv
 //fpSetting
 let fpSetting = get(argv, 2, null)
 
-//check
+//check, 批次未能完成(未給設定檔路徑、WBatch reject)者離開碼設為1, 供排程判定失敗; 用exitCode而不呼叫exit, 使輸出寫完
 if (!fpSetting) {
     console.log('invalid file path for settings')
+    process.exitCode = 1
 }
 else {
     wbat(fpSetting)
@@ -27,6 +28,7 @@ else {
         })
         .catch((err) => {
             console.log(err)
+            process.exitCode = 1
         })
 }
 

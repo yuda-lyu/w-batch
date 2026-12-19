@@ -106,6 +106,63 @@ function revoked() {
 }
 
 
+//固定時鐘: 其後之 new Date() 與 Date.now() 回同一時刻, 使多次呼叫之 log 落在同一秒; 回傳還原函數
+let TS = '20261219123456' //固定時刻之 log 時間字串(本機時區)
+function freezeClock() {
+    let OD = globalThis.Date
+    let t = new OD(2026, 11, 19, 12, 34, 56, 789).getTime()
+    globalThis.Date = class extends OD {
+
+        constructor(...args) {
+            if (args.length === 0) {
+                super(t)
+            }
+            else {
+                super(...args)
+            }
+        }
+
+        static now() {
+            return t
+        }
+
+    }
+    return () => {
+        globalThis.Date = OD
+    }
+}
+
+
+//使 fp 於 lstat 之下呈現為連結(statSync 照常跟到檔案本身); 本機建立檔案之符號連結需系統管理員或開發人員模式, 故以替身模擬; 回傳還原函數
+function fakeFileLink(fp) {
+    let ori = fs.lstatSync
+    let target = path.resolve(fp)
+    fs.lstatSync = function(p, ...rest) {
+        let s = ori.call(fs, p, ...rest)
+        if (typeof p === 'string' && path.resolve(p) === target) {
+            s.isFile = () => false
+            s.isSymbolicLink = () => true
+        }
+        return s
+    }
+    return () => {
+        fs.lstatSync = ori
+    }
+}
+
+
+//印出指定字串之工作項, 供辨認 log 內容出自哪一次呼叫
+function progEcho(s) {
+    return { prog: 'node', args: ['-e', `console.log(${JSON.stringify(s)})`] }
+}
+
+
+//讀 log 檔之第 1 項(工作項之輸出)
+function readFirst(fp) {
+    return JSON.parse(fs.readFileSync(fp, 'utf8'))[0].trim()
+}
+
+
 describe('WBatch(src)', function() {
 
     after(function() {
@@ -567,6 +624,85 @@ describe('WBatch(src)', function() {
             assert.ok(!fs.existsSync(fpMark))
         })
 
+        it('logFd 含 NUL 字元: 入口即拒固定訊息(不帶輸入值), 工作未執行, 不寫 log、無回報', async function() {
+            //spec(R3): logFd 給了而無效即拒, 先於任何工作; 含 NUL 之路徑不可能寫入
+            let fd = mkdir('nul')
+            let fpMark = path.join(fd, 'mark.txt')
+            let w = watch()
+            let r
+            try {
+                r = await settle(WBatch([progMark(fpMark), { settings: { logFd: path.join(fd, 'a\u0000b'), logWhenSuccess: true } }]))
+            }
+            finally {
+                w.restore()
+            }
+            assert.ok(r.state === 'rejected', `須 reject, 實際 ${r.state}`)
+            assert.strict.equal(r.reason, 'invalid settings.logFd: must not contain a NUL character')
+            assert.ok(!fs.existsSync(fpMark), '工作不得被執行')
+            assert.strict.deepEqual(w.logs, [])
+            assert.strict.deepEqual(w.errs, [])
+        })
+
+        it('logFd 為純空白字串仍通過入口檢測(與非空字串同, 未另拒)', async function() {
+            //spec(R3 刻意不做): 空白字串視為有效字串; 不開 logWhenSuccess, 不寫任何檔
+            let r = await settle(WBatch([{ settings: { logFd: '   ' } }, { prog: 'node', args: '-v' }]))
+            assert.ok(r.state === 'resolved', `實際 ${r.state} ${r.reason}`)
+        })
+
+        it('logFd 為指向既有檔案之連結: 入口即拒, 工作未執行', async function() {
+            //spec(R3): 連結以其所指判定(followLink), 指向檔案者不可能作為資料夾使用
+            let fd = mkdir('linkfile')
+            let fpLink = path.join(fd, 'lk')
+            fs.writeFileSync(fpLink, 'x')
+            let fpMark = path.join(fd, 'mark.txt')
+            let restore = fakeFileLink(fpLink)
+            let r
+            try {
+                r = await settle(WBatch([{ settings: { logFd: fpLink } }, progMark(fpMark)]))
+            }
+            finally {
+                restore()
+            }
+            assert.ok(r.state === 'rejected', `須 reject, 實際 ${r.state}`)
+            assert.strict.equal(r.reason, 'invalid settings.logFd: must be a folder path, not an existing file')
+            assert.ok(!fs.existsSync(fpMark), '工作不得被執行')
+        })
+
+        it('設定檔為指向檔案之連結: 照常讀取並執行', async function() {
+            //spec(R3): 設定檔以連結所指判定(followLink)
+            let fd = mkdir('linkset')
+            let fpLink = path.join(fd, 'setting.json')
+            fs.writeFileSync(fpLink, JSON.stringify([progEcho('via-link')]), 'utf8')
+            let restore = fakeFileLink(fpLink)
+            let r
+            try {
+                r = await settle(WBatch(fpLink))
+            }
+            finally {
+                restore()
+            }
+            assert.ok(r.state === 'resolved', `須 resolve, 實際 ${r.state} ${r.reason}`)
+            assert.strict.equal(r.value[0].trim(), 'via-link')
+        })
+
+        it('指向資料夾之連結(junction): 作為 logFd 照常寫 log, 作為設定檔路徑仍拒', async function() {
+            let fd = mkdir('linkdir')
+            let fdReal = path.join(fd, 'real')
+            let fdLink = path.join(fd, 'lk')
+            fs.mkdirSync(fdReal)
+            fs.symlinkSync(fdReal, fdLink, 'junction')
+            try {
+                let r = await settle(WBatch([{ settings: { logFd: fdLink, logWhenSuccess: true } }, { prog: 'node', args: '-v' }]))
+                assert.ok(r.state === 'resolved', `實際 ${r.state} ${r.reason}`)
+                assert.strict.equal(listLogs(fdReal).length, 1)
+                let r2 = await settle(WBatch(fdLink))
+                assert.strict.equal(r2.reason, 'input path is not file')
+            }
+            finally {
+                fs.rmdirSync(fdLink) //只拆連結
+            }
+        })
+
         it('logWhenSuccess、logWhenError 非布林照舊忽略(不拒)', async function() {
             let fd = mkdir('bool')
             let fdLog = path.join(fd, 'logs')
@@ -626,25 +762,6 @@ describe('WBatch(src)', function() {
             }
             assert.ok(r.state === 'resolved' && r.value.length === 2, `須 resolve, 實際 ${r.state}`)
             assert.ok(w.errs.length === 1 && w.errs[0].startsWith('failed to output success: '))
-            assert.strict.deepEqual(w.unhandled, [])
-        })
-
-        it('logFd 含 NUL 字元: 寫 log 失敗(錯誤為說明字串)亦只回報, 工作結果照常 resolve', async function() {
-            let fd = mkdir('nul')
-            let w = watch()
-            let r
-            try {
-                r = await settle(WBatch([
-                    { settings: { logFd: path.join(fd, 'a\u0000b'), logWhenSuccess: true } },
-                    { prog: 'node', args: '-v' },
-                ]))
-                await yieldLoop()
-            }
-            finally {
-                w.restore()
-            }
-            assert.ok(r.state === 'resolved' && r.value.length === 2, `須 resolve, 實際 ${r.state}`)
-            assert.ok(w.errs.length === 1 && /^failed to output success: \S/.test(w.errs[0]), `須回報寫 log 失敗並附原因, 實際 ${JSON.stringify(w.errs)}`)
             assert.strict.deepEqual(w.unhandled, [])
         })
 
@@ -766,11 +883,159 @@ describe('WBatch(src)', function() {
 
     })
 
+    describe('R6 同一秒內之同類型 log 不覆蓋(檔名加序號)', function() {
+
+        let restoreClock = null
+        let w = null
+
+        beforeEach(function() {
+            w = watch()
+            restoreClock = freezeClock()
+        })
+
+        afterEach(function() {
+            restoreClock()
+            w.restore()
+        })
+
+        function inp(fdLog, s) {
+            return [{ settings: { logFd: fdLog, logWhenSuccess: true } }, progEcho(s)]
+        }
+
+        function reported(type) {
+            let prefix = `output ${type} to: `
+            return w.logs.filter((v) => v.startsWith(prefix)).map((v) => path.basename(v.slice(prefix.length)))
+        }
+
+        it('同一秒內連續三次: 三個檔皆保留, 第一個檔名不變、其後加 _2、_3, 內容各為該次之結果, 回報之路徑即實際寫入之檔', async function() {
+            //spec(R6): 既有之 log 不被覆蓋; 無同名時檔名同前版 `<類型>-<時間>.log`
+            let fdLog = path.join(mkdir('same'), 'logs')
+            for (let s of ['first', 'second', 'third']) {
+                let r = await settle(WBatch(inp(fdLog, s)))
+                assert.ok(r.state === 'resolved')
+            }
+            let fns = [`success-${TS}.log`, `success-${TS}_2.log`, `success-${TS}_3.log`]
+            assert.strict.deepEqual(listLogs(fdLog), [...fns].sort())
+            assert.strict.deepEqual(fns.map((fn) => readFirst(path.join(fdLog, fn))), ['first', 'second', 'third'])
+            assert.strict.deepEqual(reported('success'), fns)
+            assert.strict.deepEqual(w.errs, [])
+        })
+
+        it('error log 亦不覆蓋; 類型不同者各自命名, 不互相加序號', async function() {
+            let fdLog = path.join(mkdir('sameerr'), 'logs')
+            let r0 = await settle(WBatch(inp(fdLog, 'ok')))
+            let r1 = await settle(WBatch([{ settings: { logFd: fdLog } }, revoked()]))
+            let r2 = await settle(WBatch([{ settings: { logFd: fdLog } }, revoked()]))
+            assert.ok(r0.state === 'resolved' && r1.state === 'rejected' && r2.state === 'rejected')
+            assert.strict.deepEqual(listLogs(fdLog), [`error-${TS}.log`, `error-${TS}_2.log`, `success-${TS}.log`].sort())
+        })
+
+        it('同一秒內之並行呼叫: 每次各得一檔', async function() {
+            let fdLog = path.join(mkdir('samepar'), 'logs')
+            let ss = ['p1', 'p2', 'p3', 'p4']
+            let rs = await Promise.all(ss.map((s) => settle(WBatch(inp(fdLog, s)))))
+            assert.ok(rs.every((r) => r.state === 'resolved'))
+            let fns = listLogs(fdLog)
+            assert.strict.equal(fns.length, 4)
+            assert.strict.deepEqual(fns.map((fn) => readFirst(path.join(fdLog, fn))).sort(), ss)
+        })
+
+        it('既有之同名檔(如他行程所寫)不被覆蓋', async function() {
+            let fdLog = path.join(mkdir('exist'), 'logs')
+            fs.mkdirSync(fdLog, { recursive: true })
+            fs.writeFileSync(path.join(fdLog, `success-${TS}.log`), 'old', 'utf8')
+            let r = await settle(WBatch(inp(fdLog, 'new')))
+            assert.ok(r.state === 'resolved')
+            assert.strict.equal(fs.readFileSync(path.join(fdLog, `success-${TS}.log`), 'utf8'), 'old')
+            assert.strict.equal(readFirst(path.join(fdLog, `success-${TS}_2.log`)), 'new')
+        })
+
+        it('檢查之後、寫入之前他方建立同名檔: 不覆蓋他方之檔, 改用下一序號', async function() {
+            //以寫檔當下先寫入他方之內容模擬他行程搶先
+            let fdLog = path.join(mkdir('race'), 'logs')
+            let fpBase = path.join(fdLog, `success-${TS}.log`)
+            let ori = fs.writeFileSync
+            let n = 0
+            fs.writeFileSync = function(fp, ...rest) {
+                if (typeof fp === 'string' && path.resolve(fp) === fpBase && n === 0) {
+                    n += 1
+                    ori.call(fs, fp, 'other', 'utf8')
+                }
+                return ori.call(fs, fp, ...rest)
+            }
+            let r
+            try {
+                r = await settle(WBatch(inp(fdLog, 'mine')))
+            }
+            finally {
+                fs.writeFileSync = ori
+            }
+            assert.ok(r.state === 'resolved')
+            assert.strict.equal(n, 1, '前提: 模擬之搶先確實發生')
+            assert.strict.equal(fs.readFileSync(fpBase, 'utf8'), 'other')
+            assert.strict.equal(readFirst(path.join(fdLog, `success-${TS}_2.log`)), 'mine')
+            assert.strict.deepEqual(w.errs, [])
+        })
+
+        //預先占用序號 1(無序號)至 nMax 之檔名
+        function occupy(fdLog, nMax) {
+            fs.mkdirSync(fdLog, { recursive: true })
+            for (let i = 1; i <= nMax; i++) {
+                fs.writeFileSync(path.join(fdLog, `success-${TS}${i === 1 ? '' : `_${i}`}.log`), 'old', 'utf8')
+            }
+        }
+
+        it('序號上限 1000: 已占用至 999 時寫入 _1000', async function() {
+            let fdLog = path.join(mkdir('cap999'), 'logs')
+            occupy(fdLog, 999)
+            let r = await settle(WBatch(inp(fdLog, 'last')))
+            assert.ok(r.state === 'resolved')
+            assert.strict.equal(readFirst(path.join(fdLog, `success-${TS}_1000.log`)), 'last')
+            assert.strict.equal(listLogs(fdLog).length, 1000)
+            assert.strict.deepEqual(w.errs, [])
+        })
+
+        it('序號 1000 個皆占用: 回報寫 log 失敗, 不覆蓋、不另生檔, 工作結果照常 resolve', async function() {
+            let fdLog = path.join(mkdir('cap1000'), 'logs')
+            occupy(fdLog, 1000)
+            let r = await settle(WBatch(inp(fdLog, 'over')))
+            assert.ok(r.state === 'resolved' && r.value.length === 2)
+            assert.strict.equal(listLogs(fdLog).length, 1000)
+            assert.ok(listLogs(fdLog).every((fn) => fs.readFileSync(path.join(fdLog, fn), 'utf8') === 'old'))
+            assert.strict.deepEqual(w.errs, ['failed to output success: invalid fp: must not already exist'])
+            assert.strict.deepEqual(reported('success'), [])
+        })
+
+        it('同名以外之寫入失敗不改試序號: 只嘗試一次並回報', async function() {
+            let fdLog = path.join(mkdir('eacces'), 'logs')
+            let ori = fs.writeFileSync
+            let n = 0
+            fs.writeFileSync = function(fp, ...rest) {
+                if (typeof fp === 'string' && fp.endsWith('.log') && n === 0) {
+                    n += 1
+                    throw Object.assign(new Error('denied'), { code: 'EACCES' })
+                }
+                return ori.call(fs, fp, ...rest)
+            }
+            let r
+            try {
+                r = await settle(WBatch(inp(fdLog, 'x')))
+            }
+            finally {
+                fs.writeFileSync = ori
+            }
+            assert.ok(r.state === 'resolved')
+            assert.strict.deepEqual(listLogs(fdLog), [])
+            assert.ok(w.errs.length === 1 && w.errs[0].startsWith('failed to output success: ') && w.errs[0].includes('EACCES'), `實際 ${JSON.stringify(w.errs)}`)
+        })
+
+    })
+
     describe('R4 設定每次呼叫各自持有(不殘留、不互相覆蓋)', function() {
 
         it('第二次呼叫不給設定: 不沿用前次之 logFd 與 logWhenSuccess', async function() {
             //spec(N3): 前次呼叫之設定不得影響下次
-            //log 檔名之時間只到秒, 同一秒內第二個 log 會覆蓋同名檔而使檔案數不變, 故以 console 之 output 行計次, 不以檔案數判定
+            //以 console 之 output 行計次(第二次呼叫若寫入他處, 本夾之檔案數看不出)
             let fd = mkdir('res1')
             let fdLog = path.join(fd, 'logs')
             let w = watch()

@@ -1,6 +1,6 @@
 {
   "name": "w-batch",
-  "version": "1.0.90",
+  "version": "1.0.91",
   "description": "依設定檔批次執行外部程式並記錄log之工具",
   "main": "dist/w-batch.umd.js",
   "dependencies": {

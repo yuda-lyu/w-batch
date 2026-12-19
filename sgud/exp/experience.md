@@ -23,3 +23,11 @@
 - 舊版只對**行內**輸入以 `isearr` 檢測;設定檔讀入後不檢,直接交 `pmSeries`:`[]`、`{}` 得 resolve(只有 `finish at`)、`[null]`/`['']`/`[{}]` 得 resolve 並記 `invalid prog`、以鍵對應各項之物件映射(`pmSeries` 對一般物件取其值迭代)**會真的執行各項**、字串/數字/`null`/布林得 `pmSeries` 之 `invalid rs: must be an array or an object`.統一為 `core` 單一位置之 `isearr(s)`.
 - wsemi `isearr` 把「只含一個空元素之陣列」(`[null]`、`['']`、`[{}]`、`[undefined]`、`[[]]`、`[NaN]`)當空陣列,故這幾種形狀行內與設定檔一律拒;兩個以上元素(如 `[1,'a']`)不論元素為何皆為有效陣列,元素層級之無效由 `invalid prog` 記錄.
 - 讀檔與解析之失敗訊息(`input path is not file`、JSON5 解析錯誤)先於形狀檢測,不併入同一固定訊息.
+
+## 連結、同秒 log 與命令列離開碼(2026-12-19,排程第 1367 項)
+
+- Windows 未開開發人員模式且未提權時建檔案符號連結得 `EPERM`;以 junction 指向檔案者 `statSync` 得 `ENOENT`,不能代替.測 `followLink` 之接線改以 `fs.lstatSync` 替身令某檔呈現為連結(wsemi `fsIsFile` 由內建 `fs` 之屬性取函式,替身可及).
+- 不覆蓋之寫檔用 wsemi `fsCreateFile`(排他建立),同名回固定訊息 `invalid fp: must not already exist`;「先 `existsSync` 再寫」擋不住他行程.
+- `dist/compile.iife.js` 不能直接以 node 執行(以 `path`、`fs`、`child_process` 全域變數呼叫自身);sea 之進入點是 `toolg/assignNodePks.mjs` 改寫出之 `dist/wbat.iife.js`.要驗 exe 行為時於 `./tmp/` 比照三支 `toolg` 腳本建置,不動 `dist/`、`bin/`.
+- 以固定時鐘(替換 `Date`)使多次呼叫落於同一秒,較依賴實際時間穩定.
+- 機械變異檢查跑完後須看 `git status`:變異使寫入位置改變(資料夾前綴成空字串、無效 `logFd` 被放行)時,測試會把 log 寫進套件根目錄,工具只還原原始碼.
