@@ -382,10 +382,32 @@ describe('WBatch(src)', function() {
             assert.strict.equal(r2.reason, 'input is not a string for path of json file or not an array for settings')
             assert.strict.equal(r3.reason, 'input path is not file')
             assert.ok(r4.state === 'rejected' && r4.reason instanceof Error)
+            assert.strict.match(r4.reason.message, /^invalid inp: must be a valid JSON5 file \(line \d+, column \d+\)$/)
             //未給 logFd(預設不寫 log): 錯誤亦不寫 log, 無任何寫檔回報
             assert.strict.deepEqual(w.logs, [])
             assert.strict.deepEqual(w.errs, [])
         })
+
+    })
+
+    describe('設定檔無法解析: 以固定訊息之 Error 拒絕, 只帶行列而不帶檔案內容', function() {
+
+        for (let [name, c, line, column] of [
+            ['未加引號之值', `[{ prog: 'a', args: [secret] }]`, 1, 22],
+            ['第二行之大寫開頭值', `[\n  { prog: 'a', args: [S3cr3t] }]`, 2, 23],
+            ['中文內容', `[{ prog: 'a', args: [密碼] }]`, 1, 22],
+            ['空檔', '', 1, 1],
+        ]) {
+            it(`${name}: 訊息為行 ${line} 列 ${column}`, async function() {
+                let fd = mkdir('badjson')
+                let fp = path.join(fd, 'setting.json')
+                fs.writeFileSync(fp, c, 'utf8')
+                let r = await settle(WBatch(fp))
+                assert.strict.equal(r.state, 'rejected')
+                assert.ok(r.reason instanceof Error)
+                assert.strict.equal(r.reason.message, `invalid inp: must be a valid JSON5 file (line ${line}, column ${column})`)
+            })
+        }
 
     })
 

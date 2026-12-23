@@ -16,6 +16,8 @@
 | log 檔不覆蓋既有檔案(同名加序號 `_2`…`_1000`) | R6 | `test/unit-WBatch.test.mjs` | 已套 |
 | 命令列離開碼(批次未能完成為 1) | R7 | `test/api-cli.test.mjs` | 已套(`src/`;exe 待建置) |
 
+- 設定檔無法解析之訊息只帶行列(R5 第 4 點,`test/unit-WBatch.test.mjs`、`test/api-cli.test.mjs`,2026-12-24;未發布).
+
 ## 測試
 
 - `npm test`(`mocha --parallel "test/*.test.mjs" --timeout 180000`):57 案(`test/unit-WBatch.test.mjs` 49 案、`test/api-cli.test.mjs` 7 案、`test/WBatch.test.mjs` 1 案);`WBatch.test.mjs` 僅 Windows 執行且須 `bin/wbat.exe` 已存在(編譯產物,不入版控),`unit-WBatch.test.mjs`、`api-cli.test.mjs` 不需 exe.

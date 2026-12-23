@@ -24,19 +24,22 @@ async function readSetting(fpSetting) {
         return Promise.reject('input path is not file')
     }
 
-    //read and parse
-    let r = null
+    //read
+    let c = ''
     try {
-
-        //readFileSync
-        let c = fs.readFileSync(fpSetting, 'utf8')
-
-        //parse
-        r = JSON5.parse(c)
-
+        c = fs.readFileSync(fpSetting, 'utf8')
     }
     catch (err) {
         return Promise.reject(err)
+    }
+
+    //parse, 解析錯誤之訊息只帶行列, 不帶檔案內容(內容可能含密碼)
+    let r = null
+    try {
+        r = JSON5.parse(c)
+    }
+    catch (err) {
+        return Promise.reject(new Error(`invalid inp: must be a valid JSON5 file (line ${err.lineNumber}, column ${err.columnNumber})`))
     }
 
     return r

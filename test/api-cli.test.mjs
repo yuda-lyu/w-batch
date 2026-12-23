@@ -47,9 +47,9 @@ describe('wbat 命令列(src/compile.mjs)', function() {
         assert.strict.equal(r.status, 1)
     })
 
-    it('設定檔無法解析: 印出解析錯誤, 離開碼 1', function() {
+    it('設定檔無法解析: 印出固定訊息(只帶行列), 離開碼 1', function() {
         let r = run(setting('bad.json', '{ bad'))
-        assert.ok(r.out.startsWith('SyntaxError: JSON5'), r.out.slice(0, 100))
+        assert.strict.equal(r.out.split(/\r?\n/)[0], 'Error: invalid inp: must be a valid JSON5 file (line 1, column 6)')
         assert.strict.equal(r.status, 1)
     })
 

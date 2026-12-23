@@ -97,6 +97,9 @@ Writing a log file never changes the result of the batch: the programs have alre
 When a call rejects because a later setting item is invalid (for example a bad `logFd`), the error log is still written to the folder of a valid `logFd` given earlier in the same call, unless `logWhenError` is `false`.
 
 ## Breaking changes
+### Later than 1.0.95
+- A settings file that cannot be parsed now rejects with an `Error` whose message is `invalid inp: must be a valid JSON5 file (line <line>, column <column>)`. Before, it was the `SyntaxError` of the parser, whose message contains a character of the file.
+
 ### Later than 1.0.90
 - A log file no longer replaces an existing one. Before, a second log of the same type within the same second overwrote the first; now it is written as `<type>-<time>_2.log` (then `_3`, …). Code that matches log names with `^(success|error)-\d{14}\.log$` has to accept the optional `_<number>` suffix.
 - `wbat.exe` exits with code `1` when the batch cannot be completed (see Run for windows). Before, it exited with `0` in these cases too.

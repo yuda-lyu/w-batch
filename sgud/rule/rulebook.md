@@ -77,7 +77,7 @@
   1. `core` 先取得 `s`(字串輸入為 `readSetting` 讀得之內容,陣列輸入為其本身),再於**單一位置**以 `isearr(s)` 檢測(`src/WBatch.mjs:118`):須為非空陣列;空陣列、只含一個空元素之陣列(`[null]`、`['']`、`[{}]`,wsemi `isearr` 之定義)與非陣列之值(物件含 `{}` 與以鍵對應各項之物件映射、字串、數字、`null`、布林)皆無效.
   2. 無效者整體以固定訊息 `input is not a string for path of json file or not an array for settings` reject(行內與設定檔同一句,不帶輸入值),先於任何設定之套用與工作之執行.
   3. 元素層級之無效(非物件、`prog` 無效)不 reject,記入 `invalid prog`(JSDoc 既有定義,本輪不改).
-  4. 設定檔不存在或無法解析之訊息不變(`input path is not file`、解析錯誤);其在檢測之前(尚無內容可檢).
+  4. 設定檔不存在為 `input path is not file`;無法解析為 `Error`,訊息固定為 `invalid inp: must be a valid JSON5 file (line <行>, column <列>)`,不帶檔案內容(內容可能含密碼;2026-12-24 起,原為解析器之 `SyntaxError`);其在檢測之前(尚無內容可檢).
 - 刻意不做:不加「元素須為物件」之元素層級檢測(會使既有以 `invalid prog` 記錄之輸入改為整體 reject,屬另一項行為改變,待使用者裁示);不收物件映射形式之設定檔(README 從未載明,與行內一致即拒).
 - 盤點:`git grep -nE "isearr|readSetting\(|pmSeries\(" -- src/WBatch.mjs`(判準:`isearr` 於 `core` 只出現 1 處且在兩個 `pmSeries` 之前;兩個 `pmSeries` 吃已檢測之 `s` 與由其收集之 `vs`).
 
