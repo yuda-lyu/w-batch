@@ -94,7 +94,7 @@
 - 規則:
   1. 檔名為 `<type>-<now2strp()>.log`;同名已存在時依序改為 `<type>-<時間>_2.log` … `_1000.log`;全部存在即視為寫 log 失敗(依 R2 回報,不改工作結果),不覆蓋.
   2. 寫入一律排他建立(wsemi `fsCreateFile`,flag 'wx'),不得以「先查不存在、再覆寫式寫入」代之(他行程可於其間建立同名檔).
-  3. 只有「同名已存在」(`fsCreateFile` 之固定訊息 `invalid fp: must not already exist`)才改試下一序號;其他失敗不重試.
+  3. 只有「同名已存在」(`fsCreateFile` 之 `error.code` 為 `EEXIST`)才改試下一序號;其他失敗不重試,含上層為檔案(`ENOTDIR`)、讀不到狀態(`EPERM`、`EBUSY` 等)與無代碼之引數無效.wsemi 1.9.128 起「同名已存在」由字串改為帶 `code` 之 Error,故不比對訊息文字;該版起 `EEXIST` 只表示該名稱已被占用.
 - 選序號而不加毫秒之理由:毫秒仍可能同值(並行呼叫、多行程),不能保證不覆蓋;序號配排他建立可保證,且無同名時檔名與前版相同.
 - 盤點:`git grep -nE "fsCreateFile\(|fsWriteText\(|writeFileSync\(" -- src`(判準:只有 1 處 `fsCreateFile(`,無覆寫式寫入).
 - 站點:`src/WBatch.mjs` `logMsg`(已套).

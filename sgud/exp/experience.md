@@ -27,7 +27,7 @@
 ## 連結、同秒 log 與命令列離開碼(2026-12-19,排程第 1367 項)
 
 - Windows 未開開發人員模式且未提權時建檔案符號連結得 `EPERM`;以 junction 指向檔案者 `statSync` 得 `ENOENT`,不能代替.測 `followLink` 之接線改以 `fs.lstatSync` 替身令某檔呈現為連結(wsemi `fsIsFile` 由內建 `fs` 之屬性取函式,替身可及).
-- 不覆蓋之寫檔用 wsemi `fsCreateFile`(排他建立),同名回固定訊息 `invalid fp: must not already exist`;「先 `existsSync` 再寫」擋不住他行程.
+- 不覆蓋之寫檔用 wsemi `fsCreateFile`(排他建立),同名回固定訊息 `invalid fp: must not already exist`(wsemi 1.9.128 起為帶 `code: 'EEXIST'` 之 Error,判別一律看 `code`,不比對文字);「先 `existsSync` 再寫」擋不住他行程.
 - `dist/compile.iife.js` 不能直接以 node 執行(以 `path`、`fs`、`child_process` 全域變數呼叫自身);sea 之進入點是 `toolg/assignNodePks.mjs` 改寫出之 `dist/wbat.iife.js`.要驗 exe 行為時於 `./tmp/` 比照三支 `toolg` 腳本建置,不動 `dist/`、`bin/`.
 - 以固定時鐘(替換 `Date`)使多次呼叫落於同一秒,較依賴實際時間穩定.
 - 機械變異檢查跑完後須看 `git status`:變異使寫入位置改變(資料夾前綴成空字串、無效 `logFd` 被放行)時,測試會把 log 寫進套件根目錄,工具只還原原始碼.

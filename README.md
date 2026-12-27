@@ -97,6 +97,9 @@ Writing a log file never changes the result of the batch: the programs have alre
 When a call rejects because a later setting item is invalid (for example a bad `logFd`), the error log is still written to the folder of a valid `logFd` given earlier in the same call, unless `logWhenError` is `false`.
 
 ## Breaking changes
+### Later than 1.0.96
+- On Windows, no log is written to a `logFd` with a part that ends with a dot or a space, or that is a reserved device name without an extension (`CON`, `NUL`, `COM1`, …). The programs run and the result is the same, and `failed to output <type>: invalid fp: must not contain a name that is reserved on Windows or ends with a dot or space` is written to stderr. Before, the folder was created, but most other programs could not open or delete it. Give the folder another name.
+
 ### Later than 1.0.95
 - A settings file that cannot be parsed now rejects with an `Error` whose message is `invalid inp: must be a valid JSON5 file (line <line>, column <column>)`. Before, it was the `SyntaxError` of the parser, whose message contains a character of the file.
 

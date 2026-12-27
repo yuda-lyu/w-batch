@@ -787,6 +787,32 @@ describe('WBatch(src)', function() {
             assert.strict.deepEqual(w.unhandled, [])
         })
 
+        it('Windows 之 logFd 任一段以點或空白結尾、或為不含副檔名之保留名: 不建立資料夾, 只回報寫 log 失敗, 工作結果照常 resolve', async function() {
+            if (process.platform !== 'win32') {
+                this.skip()
+            }
+            //wsemi 1.9.128 起之建立類函數拒絕此類名稱(其他程式開不了、刪不掉)
+            let fd = mkdir('winname')
+            for (let name of ['logs.', 'logs ', 'CON', path.join('NUL', 'sub')]) {
+                let w = watch()
+                let r
+                try {
+                    r = await settle(WBatch([
+                        { settings: { logFd: path.join(fd, name), logWhenSuccess: true } },
+                        { prog: 'node', args: '-v' },
+                    ]))
+                    await yieldLoop()
+                }
+                finally {
+                    w.restore()
+                }
+                assert.ok(r.state === 'resolved' && r.value.length === 2, `[${name}] 工作結果須照常 resolve, 實際 ${r.state}`)
+                assert.strict.deepEqual(w.errs, ['failed to output success: invalid fp: must not contain a name that is reserved on Windows or ends with a dot or space'], `[${name}]`)
+                assert.strict.deepEqual(w.unhandled, [])
+            }
+            assert.strict.deepEqual(fs.readdirSync(fd), [], '不得建立任何資料夾')
+        })
+
         it('錯誤路徑寫 log 失敗: 工作之 reject 原值照常傳出(不被寫 log 之錯誤取代), 不懸置', async function() {
             //以讀取時先把 logFd 建為檔案、再拋 TypeError 之設定項, 使 core reject 且其後寫 error log 失敗
             //(此項排在有效之 logFd 設定項之後: logFd 通過入口檢測, 才於讀取此項時變為檔案)

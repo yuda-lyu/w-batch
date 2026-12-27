@@ -228,7 +228,7 @@ async function WBatch(inp) {
             for (let i = 1; i <= 1000; i++) {
                 fn = `${fd}${type}-${ts}${i === 1 ? '' : `_${i}`}.log`
                 r = fsCreateFile(fn, c)
-                if (r.error !== 'invalid fp: must not already exist') {
+                if (get(r.error, 'code') !== 'EEXIST') {
                     break
                 }
             }
