@@ -22,7 +22,7 @@ A batch tool.
 
 | 名稱 | 參數 | 說明 |
 | --- | --- | --- |
-| WBatch | inp, [inp[].settings], [inp[].prog], [inp[].args] | 背景執行程序 |
+| WBatch | inp, [inp[].settings], [inp[].prog], [inp[].args], [inp[].codeCmd], [inp[].timeout] | 背景執行程序 |
 
 <!-- wpt:api:end -->
 
@@ -77,26 +77,66 @@ console.log(msg)
 ```
 
 ### Input shape
-The input must be a non-empty array, whether it is given inline or read from the settings file (a non-empty string given inline is taken as the path of that file). An empty array, an array holding only one empty element (`[null]`, `['']`, `[{}]`, `[[]]`, `[NaN]`), or any other value (an object, including `{}` and an object that maps keys to items; a number, `null`, a boolean, `undefined`; in a settings file also a string) rejects with `input is not a string for path of json file or not an array for settings` before any setting is applied or any program runs. An invalid item inside a valid array (not an object, or a missing or invalid `prog`) does not reject: `invalid prog` is added to the result instead. A settings file that is missing or cannot be parsed rejects with its own message (`input path is not file`, or the parse error).
+The input must be a non-empty array, whether it is given inline or read from the settings file (a non-empty string given inline is taken as the path of that file). An empty array, an array holding only one empty element (`[null]`, `['']`, `[{}]`, `[[]]`, `[NaN]`), or any other value (an object, including `{}` and an object that maps keys to items; a number, `null`, a boolean, `undefined`; in a settings file also a string) rejects with `input is not a string for path of json file or not an array for settings` before any setting is applied or any program runs. An invalid item inside a valid array (not an object, or a missing or invalid `prog`) does not reject: `invalid prog` is added to the result instead. A settings file that is missing, unreadable or cannot be parsed rejects with its own message (`input path is not file`, `failed to read the settings file (code <code>)`, or the parse error).
+
+An item whose `settings` is given (not `undefined` or `null`) is a setting item. If `settings` is not an object, or the same item also has a `prog`, the call rejects with `invalid inp[<index>].settings: must be an object` or `invalid inp[<index>]: must not have both settings and prog` before any program runs.
+
+An inline array is read completely when `WBatch` is called. Changing the array or its items afterwards does not affect the running batch.
+
+### Program items
+
+| key | default | description |
+|---|---|---|
+| `prog` | (required) | Name or path of the program. |
+| `args` | no arguments | A string (also an empty one) is one argument. Give an array for several arguments. |
+| `codeCmd` | `'auto'` | Encoding of the output of the program. `'auto'` reads it as UTF-8 and switches to the system code page when the output is not valid UTF-8, as with most commands built into Windows. An encoding can be given by name (`'utf8'`, `'big5'`, `'cp950'`, …). A value that is not a non-empty string is ignored; an encoding name that is not supported is read as UTF-8. |
+| `timeout` | none (no limit) | Time limit in milliseconds. A program that takes longer is ended together with the programs it started, `timeout[<ms>ms]:` and its output so far are added to the result, and the next item runs. A value that is not a number greater than 0 is ignored. |
+
+A program gets no input: its standard input is closed right after it starts, so a program that reads standard input until it ends finishes normally. The batch waits for every program to finish; give an item that may never finish a `timeout`.
+
+Programs are started directly, without a shell. When one cannot be started, the text added to the result starts with `spawn[<code>]:`, and its last line tells whether the program was not found (`program not found …`) or was found but cannot be started this way (`program cannot be run directly …`). On Windows, `.bat` and `.cmd` files, including `npm`, cannot be started directly. Run them with `cmd` and `/c`; `call` keeps paths and arguments with spaces intact:
+
+```alias
+let msg = await WBatch([
+    { prog: 'cmd', args: ['/c', 'call', 'C:\\my tasks\\job.bat', 'first argument', 'second'] },
+])
+```
+
+`cmd` gives characters such as `&`, `%`, `^` and `|` in the arguments a meaning of their own, so do not pass text from outside this way.
 
 ### Settings
 Settings belong to the call that received them: nothing is kept for later calls, and calls running at the same time do not affect each other. A call that gives no settings writes no log.
 
 | key | default | description |
 |---|---|---|
-| `logFd` | none (no log is written) | Folder for the log files `success-<time>.log` and `error-<time>.log`, created if missing. A relative path is resolved from the working directory of the process, so give an absolute path when the batch is started by a scheduler. Once given (not `undefined` or `null`), it must be a non-empty string without a NUL character and must not be an existing file (a link is judged by what it points to); otherwise the call rejects with `invalid settings.logFd: must be a non-empty string`, `invalid settings.logFd: must not contain a NUL character` or `invalid settings.logFd: must be a folder path, not an existing file`, before any program runs, wherever the setting item is placed in the array. |
+| `logFd` | none (no log is written) | Folder for the log files `success-<time>.log` and `error-<time>.log`, created if missing. A relative path is resolved from the working directory of the process, so give an absolute path when the batch is started by a scheduler. Once given (not `undefined` or `null`), it must be a non-empty string without a NUL character and must not be an existing file (a link is judged by what it points to, and separators at the end are ignored); otherwise the call rejects with `invalid settings.logFd: must be a non-empty string`, `invalid settings.logFd: must not contain a NUL character` or `invalid settings.logFd: must be a folder path, not an existing file`, before any program runs, wherever the setting item is placed in the array. |
 | `logWhenSuccess` | `false` | Write the success log. A non-boolean value is ignored. |
 | `logWhenError` | `true` | Write the error log when the call rejects. A non-boolean value is ignored. |
 
 ### Log file names
 `<time>` is the local time to the second (`YYYYMMDDHHmmss`). An existing file is never overwritten: when the name is already taken (for example a second log of the same type within the same second, from this or another process), the next free name of `<type>-<time>_2.log`, `<type>-<time>_3.log`, … up to `_1000` is used. If all of them exist, the log write counts as failed.
 
-### Log failures
-Writing a log file never changes the result of the batch: the programs have already run, so the Promise still resolves or rejects with the same value, and it always settles. A failed write is reported with `console.error('failed to output <success|error>: <reason>')` (the report itself never throws); a successful write is reported with `console.log('output <success|error> to: <absolute path>')`.
+### Log content
+The success log holds the result of the batch as a JSON array. The error log holds the text of the error as a JSON string; for an `Error` this is its message, without the stack. An error that carries a system error code is written as `operation failed (code <code>)`, without the path.
 
-When a call rejects because a later setting item is invalid (for example a bad `logFd`), the error log is still written to the folder of a valid `logFd` given earlier in the same call, unless `logWhenError` is `false`.
+### Log failures
+Writing a log file never changes the result of the batch: the programs have already run, so the Promise still resolves or rejects with the same value, and a failed write never leaves it pending. A failed write is reported with `console.error('failed to output <success|error>: <reason>')` (the report itself never throws); a successful write is reported with `console.log('output <success|error> to: <absolute path>')`.
+
+When a call rejects because a later setting item is invalid (for example a bad `logFd`), the error log is still written to the folder of a valid `logFd` given earlier in the same call, unless `logWhenError` is `false`. A `logWhenError` in the invalid item itself counts too.
 
 ## Breaking changes
+### Later than 1.0.98
+- The standard input of a program is now closed right after the program starts. Before, it stayed open, so a program that reads standard input until it ends never finished.
+- An item that has both `settings` and `prog`, or whose `settings` is not an object, now rejects with `invalid inp[<index>]…` (see Input shape) before any program runs. Before, the program of such an item was skipped without a message, and a `settings` that is not an object had no effect. Put settings and programs in separate items.
+- The output of a program that is not valid UTF-8 is now read in the system code page. Before, it was always read as UTF-8 and such text was lost. Output in UTF-8 is unchanged. Give `codeCmd: 'utf8'` to get the former result.
+- `args: ''` now passes one empty argument. Before, it passed no argument. Leave out `args`, or give `[]`, to pass none.
+- The text of a program that cannot be started has one more line at the end, which tells whether it was not found or cannot be run directly. The lines before it are unchanged. Code that compares the whole text has to compare the start, for example `spawn[ENOENT]:`.
+- A settings file that exists but cannot be read rejects with an `Error` whose message is `failed to read the settings file (code <code>)`. Before, it was the error of Node.js, whose message contains the path. `code` of the error is unchanged.
+- The error log of a call that rejects with an `Error` now holds its text (see Log content). Before, it held `{}`.
+- An invalid setting item that also gives `logWhenError: false` no longer leads to an error log. Before, its `logWhenError` was not read when its `logFd` was invalid.
+- Items given inline are read when `WBatch` is called. Before, a program item was read when its turn came, so changes made after the call had an effect. Change the items before the call.
+- On systems other than Windows, a `logFd` that is an existing file followed by `/` or `/.` now rejects before any program runs. Before, the programs ran and only the log write failed.
+
 ### Later than 1.0.96
 - On Windows, no log is written to a `logFd` with a part that ends with a dot or a space, or that is a reserved device name without an extension (`CON`, `NUL`, `COM1`, …). The programs run and the result is the same, and `failed to output <type>: invalid fp: must not contain a name that is reserved on Windows or ends with a dot or space` is written to stderr. Before, the folder was created, but most other programs could not open or delete it. Give the folder another name.
 

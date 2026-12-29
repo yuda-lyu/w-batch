@@ -49,9 +49,12 @@
 import fs from 'fs'
 import JSON5 from 'json5'
 import get from 'lodash-es/get.js'
+import dropRightWhile from 'lodash-es/dropRightWhile.js'
 import isearr from 'wsemi/src/isearr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
+import isstr from 'wsemi/src/isstr.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
+import isobj from 'wsemi/src/isobj.mjs'
 import pmSeries from 'wsemi/src/pmSeries.mjs'
 import chkPath from 'wsemi/src/chkPath.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
@@ -62,6 +65,10 @@ import now2strp from 'wsemi/src/now2strp.mjs'
 import strright from 'wsemi/src/strright.mjs'
 import o2j from 'wsemi/src/o2j.mjs'
 import execProcess from 'wsemi/src/execProcess.mjs'
+
+
+//seqLog, { ts, kp }, 同一行程於最近一秒內各&lt;類型與資料夾>上次寫入之log序號, 供同一秒之下一次由其後一號起試; 換秒即重建而不累積, 不覆蓋仍由獨占建立保證
+let seqLog = {}
 
 
 async function readSetting(fpSetting) {
@@ -77,7 +84,9 @@ async function readSetting(fpSetting) {
         c = fs.readFileSync(fpSetting, 'utf8')
     }
     catch (err) {
-        return Promise.reject(err)
+        //訊息只帶系統錯誤碼, 不帶路徑; 錯誤碼另存於code供程式判讀
+        let code = err.code
+        return Promise.reject(Object.assign(new Error(`failed to read the settings file (code ${code})`), { code }))
     }
 
     //parse, 解析錯誤之訊息只帶行列, 不帶檔案內容(內容可能含密碼)
@@ -93,25 +102,78 @@ async function readSetting(fpSetting) {
 }
 
 
+//trimTail, 去掉路徑尾端之分隔字元與'.'段, 只供判定是否為既有檔案: 非Windows之系統對'&lt;檔案>/'查詢狀態會失敗而看似不存在
+//  只去尾端而不用path.resolve: 其以字面化簡'..', 遇連結時會指到另一處; 反斜線只於Windows為分隔字元
+//  根目錄會成為空字串或磁碟代號, 兩者皆不會被判為檔案, 結果與未去尾者相同
+function trimTail(fd) {
+    let segs = fd.split(path.sep === '/' ? '/' : /[\\/]/)
+    return dropRightWhile(segs, (seg) => seg === '' || seg === '.').join(path.sep)
+}
+
+
+//readArgs, 將args讀為快照: 字串(含空字串)為單一參數, 陣列複製其元素, 其餘原樣交由execProcess回報無效; 讀取拋錯者取null, 同由execProcess回報無效
+function readArgs(args) {
+    if (isstr(args)) {
+        return [args] //為單參數之指令字串時才能自動轉陣列, 若為多參數之指令字串得要切分成陣列
+    }
+    try {
+        return Array.isArray(args) ? [...args] : args
+    }
+    catch (err) {
+        return null
+    }
+}
+
+
+//getRunErr, 工作項執行失敗之文字, 無法啟動者另加一行說明是找不到或不能直接執行
+function getRunErr(err) {
+    let c = err.toString()
+    let hint = '(on Windows, .bat and .cmd files such as npm must be run with cmd /c)'
+    if (c.startsWith('spawn[ENOENT]:')) {
+        return `${c}\nprogram not found ${hint}`
+    }
+    if (/^spawn\[(EINVAL|EFTYPE|EACCES)\]:/.test(c)) {
+        return `${c}\nprogram cannot be run directly ${hint}`
+    }
+    return c
+}
+
+
+//getRejectText, reject之值轉error log之文字: 字串照舊, 其餘取其錯誤訊息而不含堆疊; 帶系統或Node錯誤碼者其原訊息可能含路徑, 改取固定詞彙加錯誤碼
+function getRejectText(v) {
+    if (isstr(v)) {
+        return v
+    }
+    return getErrorMessage(v, { useCodeMsg: true })
+}
+
+
 /**
  * 背景執行程序
  *
  * 輸入為由設定項與工作項組成之陣列(或內容為此陣列之JSON5設定檔路徑字串)，先依序處理全部設定項，再依序執行全部工作項(循序，一項完成才執行下一項)。
- * 設定檔之內容與行內陣列走同一檢測(單一位置，先於任何設定之套用與工作之執行)：須為非空陣列，空陣列、僅含空元素之單項陣列(如[null]、[''])、非陣列之值(物件含空物件與以鍵對應各項之物件映射、字串、數字、null、布林)皆為無效，整體以同一固定訊息'input is not a string for path of json file or not an array for settings' reject；元素層級之無效(非物件、prog無效)不使整體reject，記入'invalid prog'。
- * 設定項為{ settings: { logFd, logWhenSuccess, logWhenError } }，工作項為{ prog, args }，prog為非空字串之程式名稱，args為字串或字串陣列，執行失敗之工作項以錯誤文字記入回傳訊息而不使整體失敗，無效之prog(非非空字串)記入'invalid prog'。
+ * 設定檔之內容與行內陣列走同一檢測(單一位置，先於任何設定之套用與工作之執行)：須為非空陣列，空陣列、僅含空元素之單項陣列(如[null]、[''])、非陣列之值(物件含空物件與以鍵對應各項之物件映射、字串、數字、null、布林)皆為無效，整體以同一固定訊息'input is not a string for path of json file or not an array for settings' reject；元素層級之無效(非物件、prog無效)不使整體reject，記入'invalid prog'。設定檔無法讀取時以Error reject，訊息為'failed to read the settings file (code &lt;錯誤碼>)'(不帶路徑，錯誤碼另存於code)。
+ * 設定項為{ settings: { logFd, logWhenSuccess, logWhenError } }，工作項為{ prog, args, codeCmd, timeout }，prog為非空字串之程式名稱，args為字串或字串陣列，執行失敗之工作項以錯誤文字記入回傳訊息而不使整體失敗，無效之prog(非非空字串)記入'invalid prog'。
+ * 給了(非undefined與null)settings之元素為設定項，settings非物件、或同一元素另給了prog者為設定錯誤，整體reject固定訊息'invalid inp[&lt;索引>].settings: must be an object'或'invalid inp[&lt;索引>]: must not have both settings and prog'(不帶輸入值)，且先於任何工作之執行。
+ * 行內之inp於呼叫當下讀完(每鍵只讀一次)，其後對inp與其元素之修改不影響本次執行。
+ * 程式不經shell執行，無法啟動者之文字為'spawn[&lt;錯誤碼>]:'起首，末行說明是找不到(program not found)或不能直接執行(program cannot be run directly)；Windows之.bat、.cmd(含npm)不能直接執行，須以prog為'cmd'、args為['/c', 'call', &lt;檔案>, ...]呼叫。
+ * 程式得不到輸入：其標準輸入於啟動後立即關閉，讀標準輸入至結尾才結束之程式得以正常結束。其餘可能不結束之程式須給timeout，否則一直等待。
  * 設定每次呼叫各自持有，前次呼叫之設定不會殘留至下次，同時進行之多次呼叫亦不互相影響；未給設定者取預設(不寫log)。
  * 設定項之logFd為寫入目標，給了(非undefined與null)即須為非空字串、不含NUL字元且不得為既有之檔案，否則整體reject固定訊息(不帶輸入值)，且先於任何工作之執行(含置於工作項之後之設定項)。logFd之相對路徑以執行時之工作目錄為基準(由排程呼叫時常為系統資料夾，故建議給絕對路徑)。設定檔路徑與logFd為連結者以其所指判定。
  * log檔名為'&lt;success|error>-&lt;年月日時分秒>.log'，不覆蓋既有之檔案：同名檔已存在(如同一秒內之第二次寫入)者依序改為'&lt;類型>-&lt;年月日時分秒>_2.log'、'_3.log'，至'_1000.log'皆已存在則視為寫log失敗。
  * logWhenSuccess、logWhenError給了而非布林者視為未給(沿用前一設定項之值或預設)。
  * 寫log之失敗(如logFd於執行期間變為檔案、無寫入權限)與工作之成敗分開：工作已執行完畢，故失敗不改變回傳或reject之內容，不使Promise懸置，只以console.error回報'failed to output &lt;類型>: &lt;原因>'(回報本身拋錯亦不外拋)；寫入成功時以console.log印出'output &lt;類型> to: &lt;絕對路徑>'。
- * 呼叫因設定無效(如logFd無效)而reject時，若在其之前已套用有效之logFd且logWhenError不為false，該次reject仍會寫error log至該前一設定項之資料夾。
+ * 呼叫因設定無效(如logFd無效)而reject時，若在其之前已套用有效之logFd且logWhenError不為false(含被拒之設定項本身所給者)，該次reject仍會寫error log至該前一設定項之資料夾。
+ * error log之內容為reject之文字，reject之值非字串(如Error)者取其錯誤訊息，不含堆疊；帶系統錯誤碼者只寫'operation failed (code &lt;錯誤碼>)'，不含路徑。
  *
  * @class
  * @param {Array|String} inp 輸入設定陣列或設定檔名稱字串
  * @param {Object} [inp[].settings] 設定項，內含鍵logFd(寫入log之資料夾路徑，預設不寫log，不存在時自動建立)、logWhenSuccess(布林，成功時是否寫log，預設false)、logWhenError(布林，失敗時是否寫log，預設true)
  * @param {String} [inp[].prog] 工作項，執行之程式名稱
- * @param {String|Array} [inp[].args] 工作項，執行之參數，字串視為單一參數，多參數須給陣列
- * @returns {Promise} 回傳Promise，revolve回傳成功訊息(陣列，依序為各工作項之輸出與結尾'finish at ...'之完成時間)，reject回傳錯誤訊息(輸入或設定檔內容之形狀無效、設定檔無法讀取或解析、logFd無效等)
+ * @param {String|Array} [inp[].args] 工作項，執行之參數，字串(含空字串)視為單一參數，多參數須給陣列，未給則無參數
+ * @param {String} [inp[].codeCmd='auto'] 工作項，程式輸出之編碼，預設'auto'為先以utf-8解碼，遇非utf-8之輸出改用系統字碼頁；可給'utf8'、'big5'、'cp950'等，非非空字串者視為未給，不支援之編碼名稱以utf-8解碼
+ * @param {Number} [inp[].timeout=null] 工作項，執行時限之毫秒數，逾時即結束該程式及其子孫程序並以'timeout[&lt;毫秒>ms]:'起首之文字記入回傳訊息，其後之工作項照常執行；未給或非大於0之有效數字者不限時，預設null
+ * @returns {Promise} 回傳Promise，resolve回傳成功訊息(陣列，依序為各工作項之輸出與結尾'finish at ...'之完成時間)，reject回傳錯誤訊息(輸入或設定檔內容之形狀無效、設定檔無法讀取或解析、logFd無效等)
  * @example
  *
  * let inp = [
@@ -149,7 +211,7 @@ async function WBatch(inp) {
         }
 
         //既有之檔案不可能作為資料夾使用, 先拒絕, 避免工作執行完畢才發現寫不出log; 連結以其所指判定
-        if (fsIsFile(v, { followLink: true })) {
+        if (fsIsFile(trimTail(v), { followLink: true })) {
             return 'invalid settings.logFd: must be a folder path, not an existing file'
         }
 
@@ -173,66 +235,91 @@ async function WBatch(inp) {
         let msg = []
         try {
 
-            //settings, 先循序掃描全部項目: 設定項套用至cfg並檢測logFd(無效即拒絕), 工作項留待其後執行, 使檢測先於任何工作之執行(含置於工作項之後之設定項)
+            //readItem, 讀取並檢測單一項目, 回傳錯誤訊息(無則為空字串): 設定項套用至cfg, 工作項讀為快照存入vs
             let vs = []
-            await pmSeries(s, async (v) => {
+            let readItem = (v, i) => {
 
-                //settings
+                //settings, prog
                 let settings = get(v, 'settings', null)
+                let prog = get(v, 'prog', null)
+
+                //工作項, 每鍵只讀一次, 其後執行只用此快照
                 if (settings === null) {
-                    vs.push(v)
-                    return
+                    let args = readArgs(get(v, 'args', []))
+                    let codeCmd = get(v, 'codeCmd')
+                    let timeout = get(v, 'timeout')
+                    vs.push({
+                        prog,
+                        args,
+                        opt: {
+                            codeCmd: isestr(codeCmd) ? codeCmd : 'auto', //預設先以utf-8判定, 遇非utf-8之位元組改用系統字碼頁
+                            timeout, //未給或無效者由execProcess視為不限時
+                        },
+                    })
+                    return ''
                 }
 
-                //logFd
+                //check, 設定錯誤即整次拒絕, 不可靜默略過其內之設定或程式
+                if (!isobj(settings)) {
+                    return `invalid inp[${i}].settings: must be an object`
+                }
+
+                //logFd, logWhenSuccess, logWhenError, 三鍵先全部讀完, 且先套用後兩者再檢測, 使該項被拒時其logWhenError已生效
                 let _logFd = get(settings, 'logFd', null)
-                if (_logFd !== null) {
-                    let msgErr = chkLogFd(_logFd)
-                    if (msgErr !== '') {
-                        return Promise.reject(msgErr)
-                    }
-                    cfg.logFd = _logFd
-                }
-
-                //logWhenSuccess
-                let _logWhenSuccess = get(settings, 'logWhenSuccess', null)
+                let _logWhenSuccess = get(settings, 'logWhenSuccess')
+                let _logWhenError = get(settings, 'logWhenError')
                 if (isbol(_logWhenSuccess)) {
                     cfg.logWhenSuccess = _logWhenSuccess
                 }
-
-                //logWhenError
-                let _logWhenError = get(settings, 'logWhenError', null)
                 if (isbol(_logWhenError)) {
                     cfg.logWhenError = _logWhenError
                 }
 
+                //check
+                if (prog !== null) {
+                    return `invalid inp[${i}]: must not have both settings and prog`
+                }
+
+                //logFd
+                if (_logFd !== null) {
+                    let msgErr = chkLogFd(_logFd)
+                    if (msgErr !== '') {
+                        return msgErr
+                    }
+                    cfg.logFd = _logFd
+                }
+
+                return ''
+            }
+
+            //掃描全部項目, 遇無效即停: 先於任何工作之執行(含置於工作項之後之設定項); 行內輸入於呼叫當下同步讀完, 其後呼叫端之修改不影響本次執行
+            let msgErr = ''
+            s.some((v, i) => {
+                msgErr = readItem(v, i)
+                return msgErr !== ''
             })
+            if (msgErr !== '') {
+                return Promise.reject(msgErr)
+            }
 
             //pmSeries, 需循序操作
-            await pmSeries(vs, async (v) => {
+            await pmSeries(vs, async ({ prog, args, opt }) => {
 
                 //prog
-                let prog = get(v, 'prog', '')
                 if (!isestr(prog)) {
                     msg.push('invalid prog')
                     return
                 }
 
-                //args
-                let args = get(v, 'args', [])
-                if (isestr(args)) {
-                    args = [args] //為單參數之指令字串時才能自動轉陣列, 若為多參數之指令字串得要切分成陣列
-                }
-
                 //execProcess
-                await execProcess(prog, args)
+                await execProcess(prog, args, opt)
                     .then((res) => {
                         // console.log('res', res)
                         msg.push(res)
                     })
                     .catch((err) => {
                         // console.log('err', err)
-                        msg.push(err.toString())
+                        msg.push(getRunErr(err))
                     })
 
             })
@@ -265,14 +352,22 @@ async function WBatch(inp) {
                 fd += path.sep
             }
 
-            //ts, c
+            //ts, c, 錯誤先轉為文字, 不直接序列化(Error會得到空物件)
             let ts = now2strp()
-            let c = o2j(msg, true)
+            let c = o2j(type === 'error' ? getRejectText(msg) : msg, true)
+
+            //start, 本行程於同一秒內已寫過同類型至同資料夾者由其後一號起試, 至多由上限起試
+            if (seqLog.ts !== ts) {
+                seqLog = { ts, kp: new Map() }
+            }
+            let key = `${type}|${path.resolve(fd)}`
+            let start = Math.min((seqLog.kp.get(key) || 0) + 1, 1000)
 
             //write, 以排他方式建立(自動建立上層資料夾, 失敗時回傳error而不拋錯), 同名檔已存在(同一秒內之前次寫入, 含他行程者)改用下一序號, 不覆蓋
             let fn = ''
             let r = null
-            for (let i = 1; i &lt;= 1000; i++) {
+            let i = start
+            for (; i &lt;= 1000; i++) {
                 fn = `${fd}${type}-${ts}${i === 1 ? '' : `_${i}`}.log`
                 r = fsCreateFile(fn, c)
                 if (get(r.error, 'code') !== 'EEXIST') {
@@ -284,6 +379,7 @@ async function WBatch(inp) {
                 errTemp = r.error
             }
             else {
+                seqLog.kp.set(key, i)
                 console.log(`output ${type} to: ${path.resolve(fn)}`)
             }
 
@@ -348,7 +444,7 @@ export default WBatch
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 28 2026 06:53:25 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 30 2026 01:35:58 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>

@@ -65,6 +65,12 @@ describe('wbat 命令列(src/compile.mjs)', function() {
         assert.strict.equal(r.status, 1)
     })
 
+    it('同一元素同時給 settings 與 prog: 印出固定訊息, 離開碼 1', function() {
+        let r = run(setting('both.json', JSON.stringify([{ settings: {}, prog: 'node', args: '-v' }])))
+        assert.strict.equal(r.out.trim(), 'invalid inp[0]: must not have both settings and prog')
+        assert.strict.equal(r.status, 1)
+    })
+
     it('批次完成: 印出各工作項之輸出, 離開碼 0', function() {
         let r = run(setting('ok.json', JSON.stringify([{ prog: 'node', args: ['-e', 'console.log(42)'] }])))
         assert.ok(r.out.includes('42') && r.out.includes('finish at '), r.out.slice(0, 100))

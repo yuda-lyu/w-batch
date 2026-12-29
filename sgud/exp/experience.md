@@ -14,7 +14,7 @@
 - 舊版以「`logFd` 為既有檔案」可重現;新版因入口檢測先拒,**同一路徑已無法重現執行期寫 log 失敗**.要測執行期失敗,須讓 `logFd` 在入口檢測之後才變為檔案:①工作項(`node -e` 寫檔)於執行中建立該檔;②讀取設定項時觸發之 Proxy 陷阱先建檔再拋錯(使錯誤路徑之寫 log 失敗,且不依賴實作之同步或非同步時序);③`logFd` 之祖先為既有檔案(入口檢測只判 `logFd` 本身);④`logFd` 含 NUL.
 - log 檔名之時間只到秒(`now2strp()`),同一秒內第二個 log 會覆蓋同名檔:以「檔案數」判斷第二次呼叫有無寫 log 會假綠(舊版殘留之寫入蓋掉同名檔,數量仍為 1);改以 `console.log` 之 `output <type> to:` 行計次.
 - `pmSeries` 對陣列與一般物件皆可迭代(物件取其值),設定檔若寫成物件亦可運作;改為先掃描設定項再執行工作項時,兩段皆以 `pmSeries` 迭代以保留此語意,不自寫迴圈(`_pmReadItems` 為 wsemi 內部模組,不可引用).
-- wsemi `getErrorMessage` 會遮蔽 Node 錯誤之路徑與系統呼叫細節(`ENOENT: ... open '<路徑>'` → `operation failed (code ENOENT)`),`console.error` 之回報因此不帶路徑,與成功時之 `output ... to: <絕對路徑>` 不同;要路徑時自行另印.
+- `console.error` 之回報不帶路徑,與成功時之 `output ... to: <絕對路徑>` 不同,要路徑時自行另印.不帶路徑者是因 wsemi 之 fs 系函數回傳之 `error` 已改為固定詞彙(`operation failed (code ENOENT)`),**不是** `getErrorMessage` 遮蔽:直接給它 Node 原生錯誤,得到的仍是含路徑之原訊息(2026-12-29 實測更正).要由原生錯誤取不含路徑之文字,用 `getDiagBriefErr(err, { format: 'error' }).message`;其只認白名單內之錯誤碼,無碼者只得 `operation failed`,故先看有無 `code` 再決定用何者.
 - `fsWriteText` 自建上層資料夾,失敗回 `{ error }` 不拋錯;舊版之 `fsIsFolder`＋`fsCreateFolder` 前置已不需要(其回傳值原本也被忽略).
 - 敵意輸入之案(已撤銷之 Proxy 作為設定項)是目前唯一能令 `core` 拋錯而取得設定之路徑:設定檔／陣列之合法輸入下 `execProcess` 之失敗皆就地收進 `msg`.
 
@@ -30,4 +30,5 @@
 - 不覆蓋之寫檔用 wsemi `fsCreateFile`(排他建立),同名回固定訊息 `invalid fp: must not already exist`(wsemi 1.9.128 起為帶 `code: 'EEXIST'` 之 Error,判別一律看 `code`,不比對文字);「先 `existsSync` 再寫」擋不住他行程.
 - `dist/compile.iife.js` 不能直接以 node 執行(以 `path`、`fs`、`child_process` 全域變數呼叫自身);sea 之進入點是 `toolg/assignNodePks.mjs` 改寫出之 `dist/wbat.iife.js`.要驗 exe 行為時於 `./tmp/` 比照三支 `toolg` 腳本建置,不動 `dist/`、`bin/`.
 - 以固定時鐘(替換 `Date`)使多次呼叫落於同一秒,較依賴實際時間穩定.
+- 機械變異檢查可用 `--inproc` 者限不起子行程之測試;本套件兩個測試檔皆起子行程,會自動退回逐行程模式(每項約 10 秒),估時以此計.
 - 機械變異檢查跑完後須看 `git status`:變異使寫入位置改變(資料夾前綴成空字串、無效 `logFd` 被放行)時,測試會把 log 寫進套件根目錄,工具只還原原始碼.

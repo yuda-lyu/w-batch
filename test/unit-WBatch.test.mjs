@@ -1,6 +1,8 @@
 import fs from 'fs'
 import path from 'path'
+import cp from 'child_process'
 import assert from 'assert'
+import JSON5 from 'json5'
 import WBatch from '../src/WBatch.mjs'
 
 
@@ -861,6 +863,37 @@ describe('WBatch(src)', function() {
             assert.ok(w.logs.some((v) => v.startsWith('output error to: ')))
         })
 
+        it('reject 之值為 Error 時 error log 記其錯誤訊息(不為空物件, 不含堆疊); Node 原生錯誤只記錯誤碼, 不含路徑', async function() {
+            //spec(R2): 非字串者以 getErrorMessage 取文字, 與寫 log 失敗時 console.error 之文字同一來源
+            let fd = mkdir('errtext')
+            let thrower = (err) => ({
+                get prog() {
+                    throw err
+                }
+            })
+            let errNative = null
+            try {
+                fs.readFileSync(path.join(fd, 'notexist.txt'))
+            }
+            catch (err) {
+                errNative = err
+            }
+            assert.ok(errNative.message.includes('notexist.txt'), '前提: 原生訊息含路徑')
+            for (let [name, err, text] of [
+                ['typeerror', new TypeError('reason of failure'), 'reason of failure'],
+                ['native', errNative, 'operation failed (code ENOENT)'],
+                ['object', { message: 'text of object' }, 'text of object'],
+                ['string', 'plain "text"', 'plain "text"'],
+            ]) {
+                let fdLog = path.join(fd, name)
+                let r = await settle(WBatch([{ settings: { logFd: fdLog } }, thrower(err)]))
+                assert.ok(r.state === 'rejected' && r.reason === err, `${name}: reject 之值不變`)
+                let fns = listLogs(fdLog)
+                assert.strict.equal(fns.length, 1, name)
+                assert.strict.equal(fs.readFileSync(path.join(fdLog, fns[0]), 'utf8'), JSON.stringify(text), name)
+            }
+        })
+
         it('logWhenError:false 時錯誤不寫 log', async function() {
             let fd = mkdir('errno')
             let fdLog = path.join(fd, 'logs')
@@ -1166,6 +1199,568 @@ describe('WBatch(src)', function() {
             assert.ok(r.state === 'resolved')
             assert.strict.deepEqual(listLogs(fdA), [])
             assert.strict.equal(listLogs(fdB).length, 1)
+        })
+
+    })
+
+    describe('R3 logFd 尾端之分隔字元與「.」段: 去掉後再判定是否為既有檔案', function() {
+
+        //使 fs.statSync、fs.lstatSync 對「<檔案>/」「<檔案>/.」拋 ENOTDIR, 即非 Windows 之行為(Windows 會略過尾端而查到檔案本身); 回傳還原函數
+        function posixStat() {
+            let oris = { statSync: fs.statSync, lstatSync: fs.lstatSync }
+            for (let k of Object.keys(oris)) {
+                fs[k] = function(p, ...rest) {
+                    if (typeof p === 'string' && /[\\/]\.?$/.test(p) && oris.statSync.call(fs, p, { throwIfNoEntry: false })?.isFile()) {
+                        throw Object.assign(new Error('not a directory'), { code: 'ENOTDIR' })
+                    }
+                    return oris[k].call(fs, p, ...rest)
+                }
+            }
+            return () => {
+                Object.assign(fs, oris)
+            }
+        }
+
+        it('既有檔案加各種尾端寫法: 皆於入口拒絕, 工作未執行(含狀態查詢對「<檔案>/」失敗之系統)', async function() {
+            let fd = mkdir('tail')
+            let fpFile = path.join(fd, 'afile.txt')
+            fs.writeFileSync(fpFile, 'x')
+            let fpMark = path.join(fd, 'mark.txt')
+            for (let tail of ['/', '//', '/.', '/./', '/././', path.sep, `${path.sep}.`]) {
+                let restore = posixStat()
+                let r
+                try {
+                    r = await settle(WBatch([{ settings: { logFd: `${fpFile}${tail}` } }, progMark(fpMark)]))
+                }
+                finally {
+                    restore()
+                }
+                assert.ok(r.state === 'rejected', `[${tail}] 須 reject, 實際 ${r.state}`)
+                assert.strict.equal(r.reason, 'invalid settings.logFd: must be a folder path, not an existing file', `[${tail}]`)
+                assert.ok(!fs.existsSync(fpMark), `[${tail}] 工作不得被執行`)
+            }
+        })
+
+        it('資料夾加各種尾端寫法、根目錄、「.」「..」照常通過', async function() {
+            let fd = mkdir('tailok')
+            fs.mkdirSync(path.join(fd, 'dir'))
+            fs.writeFileSync(path.join(fd, 'a'), 'x')
+            for (let v of [`${fd}/dir/`, `${fd}/dir/.`, `${fd}/dir/..`, path.parse(fd).root, '.', '..', './', './.', `${fd}/a.b`]) {
+                let r = await settle(WBatch([{ settings: { logFd: v } }]))
+                assert.ok(r.state === 'resolved', `[${v}] 實際 ${r.state} ${r.reason}`)
+            }
+        })
+
+        it('非 Windows: 反斜線為檔名之一部分而不去除; 經連結之「..」不以字面化簡', async function() {
+            if (process.platform === 'win32') {
+                this.skip()
+            }
+            let fd = mkdir('tailposix')
+            fs.writeFileSync(path.join(fd, 'a'), 'x')
+            fs.writeFileSync(path.join(fd, 'x'), 'x')
+            fs.mkdirSync(path.join(fd, 'real', 'sub'), { recursive: true })
+            fs.symlinkSync(path.join(fd, 'real', 'sub'), path.join(fd, 'lk'))
+            for (let [v, fdLog] of [
+                [`${fd}/a\\`, path.join(fd, 'a\\')], //a 為既有檔案, a\ 為另一名稱
+                [`${fd}/lk/../x`, path.join(fd, 'real', 'x')], //字面化簡會指到既有檔案 x
+            ]) {
+                let r = await settle(WBatch([{ settings: { logFd: v, logWhenSuccess: true } }]))
+                assert.ok(r.state === 'resolved', `[${v}] 實際 ${r.state} ${r.reason}`)
+                assert.strict.equal(listLogs(fdLog).length, 1, v)
+            }
+        })
+
+    })
+
+    describe('R3 被拒之設定項: 其 logWhenSuccess、logWhenError 先於 logFd 之檢測生效', function() {
+
+        it('後項之 logFd 無效而同項給 logWhenError:false: 不寫 error log(與鍵之次序無關)', async function() {
+            let fd = mkdir('sameitem')
+            for (let settings of [{ logFd: 123, logWhenError: false }, { logWhenError: false, logFd: 123 }]) {
+                let fdLog = path.join(fd, Object.keys(settings)[0])
+                let r = await settle(WBatch([{ settings: { logFd: fdLog } }, { settings }]))
+                assert.strict.equal(r.reason, 'invalid settings.logFd: must be a non-empty string')
+                assert.strict.deepEqual(listLogs(fdLog), [])
+            }
+        })
+
+        it('前項給 logWhenError:false、後項之 logFd 無效而同項改為 true: 寫 error log 至前項之資料夾', async function() {
+            let fdLog = path.join(mkdir('sameitemtrue'), 'logs')
+            let r = await settle(WBatch([{ settings: { logFd: fdLog, logWhenError: false } }, { settings: { logFd: 123, logWhenError: true } }]))
+            assert.ok(r.state === 'rejected')
+            assert.strict.equal(listLogs(fdLog).length, 1)
+        })
+
+    })
+
+    describe('R5 設定項之設定錯誤: 整次拒絕, 不靜默略過', function() {
+
+        it('同一元素同時給 settings 與 prog: reject 固定訊息(帶索引, 不帶輸入值), 一個程式都不執行; 行內與設定檔一致', async function() {
+            let fd = mkdir('both')
+            let fpMark = path.join(fd, 'mark.txt')
+            let n = 0
+            for (let settings of [{}, { logWhenSuccess: true }, { logFd: path.join(fd, 'own') }]) {
+                for (let prog of ['node', '', 0]) {
+                    n += 1
+                    let inp = [progMark(fpMark), { ...progMark(fpMark), settings, prog }, progMark(fpMark)]
+                    let fp = path.join(fd, `s${n}.json`)
+                    fs.writeFileSync(fp, JSON.stringify(inp), 'utf8')
+                    for (let r of [await settle(WBatch(inp)), await settle(WBatch(fp))]) {
+                        assert.ok(r.state === 'rejected', `須 reject, 實際 ${r.state}`)
+                        assert.strict.equal(r.reason, 'invalid inp[1]: must not have both settings and prog')
+                    }
+                }
+            }
+            assert.ok(!fs.existsSync(fpMark), '工作不得被執行')
+            assert.ok(!fs.existsSync(path.join(fd, 'own')), '被拒元素之 logFd 不套用')
+        })
+
+        it('settings 給了而非物件: reject 固定訊息, 一個程式都不執行', async function() {
+            let fpMark = path.join(mkdir('nonobj'), 'mark.txt')
+            for (let settings of [123, 0, 'x', '', true, false, [], [{ logFd: 'x' }], () => {}, new Map()]) {
+                let r = await settle(WBatch([progMark(fpMark), { settings }]))
+                assert.ok(r.state === 'rejected', `${String(settings)}: 須 reject, 實際 ${r.state}`)
+                assert.strict.equal(r.reason, 'invalid inp[1].settings: must be an object')
+            }
+            assert.ok(!fs.existsSync(fpMark), '工作不得被執行')
+        })
+
+        it('settings 或 prog 為 undefined、null 視為未給: 照常為工作項或設定項', async function() {
+            let fdLog = path.join(mkdir('nullish'), 'logs')
+            let r = await settle(WBatch([
+                { settings: undefined, ...progEcho('a') },
+                { settings: null, ...progEcho('b') },
+                { settings: { logFd: fdLog }, prog: null },
+                { settings: { logWhenSuccess: true }, prog: undefined },
+            ]))
+            assert.ok(r.state === 'resolved', `實際 ${r.state} ${r.reason}`)
+            assert.strict.deepEqual(r.value.slice(0, 2).map((v) => v.trim()), ['a', 'b'])
+            assert.strict.equal(r.value.length, 3)
+            assert.strict.equal(listLogs(fdLog).length, 1)
+        })
+
+        it('兩種設定錯誤之 error log 寫至前一設定項之資料夾; 該元素給 logWhenError:false 者不寫', async function() {
+            let fd = mkdir('bothlog')
+            for (let [name, item, count] of [
+                ['both', { settings: {}, prog: 'node' }, 1],
+                ['nonobj', { settings: 1 }, 1],
+                ['nolog', { settings: { logWhenError: false }, prog: 'node' }, 0],
+            ]) {
+                let fdLog = path.join(fd, name)
+                let r = await settle(WBatch([{ settings: { logFd: fdLog } }, item]))
+                assert.ok(r.state === 'rejected', name)
+                let fns = listLogs(fdLog)
+                assert.strict.equal(fns.length, count, name)
+                for (let fn of fns) {
+                    assert.strict.equal(fs.readFileSync(path.join(fdLog, fn), 'utf8'), JSON.stringify(r.reason), name)
+                }
+            }
+        })
+
+        it('設定檔深層巢狀(10 萬層)照常解析, 不誤報為語法錯誤', async function() {
+            let fp = path.join(mkdir('deep'), 'setting.json')
+            fs.writeFileSync(fp, '['.repeat(100000) + ']'.repeat(100000), 'utf8')
+            let r = await settle(WBatch(fp))
+            assert.ok(r.state === 'resolved', `實際 ${r.state} ${r.reason}`)
+            assert.strict.equal(r.value[0], 'invalid prog')
+        })
+
+        it('設定檔讀取失敗: 以 Error 拒絕, 訊息為固定詞彙加錯誤碼而不帶路徑, 錯誤碼存於 code', async function() {
+            let fp = path.join(mkdir('unreadable'), 'setting.json')
+            fs.writeFileSync(fp, '[]', 'utf8')
+            let ori = fs.readFileSync
+            fs.readFileSync = function(p, ...rest) {
+                if (p === fp) {
+                    throw Object.assign(new Error(`EACCES: permission denied, open '${fp}'`), { code: 'EACCES' })
+                }
+                return ori.call(fs, p, ...rest)
+            }
+            let r
+            try {
+                r = await settle(WBatch(fp))
+            }
+            finally {
+                fs.readFileSync = ori
+            }
+            assert.ok(r.state === 'rejected' && r.reason instanceof Error)
+            assert.strict.equal(r.reason.message, 'failed to read the settings file (code EACCES)')
+            assert.strict.equal(r.reason.code, 'EACCES')
+        })
+
+    })
+
+    describe('R8 工作項之執行: 引數、編碼、時限與無法啟動之說明', function() {
+
+        //印出收到之引數(JSON); 以 -- 隔開, 使空字串與以 - 開頭者皆原樣收到
+        let ARGV = 'console.log(JSON.stringify(process.argv.slice(1)))'
+
+        //啟動程式改由替身拋出指定錯誤碼, 供本機造不出之失敗; 回傳還原函數
+        function failSpawn(code) {
+            let ori = cp.spawn
+            cp.spawn = () => {
+                throw Object.assign(new Error('spawn failed'), { code })
+            }
+            return () => {
+                cp.spawn = ori
+            }
+        }
+
+        it('args 之各種給法: 空字串為一個空字串引數, 與 [\'\'] 相同; 未給則無引數', async function() {
+            //無引數之 node 會等待標準輸入, 故記下啟動時收到之引數, 並改以 -v 實際執行
+            let seen = []
+            let ori = cp.spawn
+            cp.spawn = (prog, args, opt) => {
+                seen.push(args)
+                return ori(prog, ['-v'], opt)
+            }
+            let r
+            try {
+                r = await settle(WBatch([
+                    { prog: 'node', args: '' },
+                    { prog: 'node', args: [''] },
+                    { prog: 'node' },
+                    { prog: 'node', args: [] },
+                ]))
+            }
+            finally {
+                cp.spawn = ori
+            }
+            assert.ok(r.state === 'resolved', `實際 ${r.state}`)
+            assert.strict.deepEqual(r.value.slice(0, 4).map((v) => v.trim()), Array(4).fill(process.version))
+            assert.strict.deepEqual(seen, [[''], [''], [], []])
+        })
+
+        it('args 為陣列: 各元素(含空字串、空白、數字)各為一個引數', async function() {
+            let r = await settle(WBatch([{ prog: 'node', args: ['-e', ARGV, '--', 'a b', '', 3] }]))
+            assert.strict.deepEqual(JSON.parse(r.value[0]), ['a b', '', '3'])
+        })
+
+        it('args 無效(非陣列亦非字串、元素無效、讀取即拋錯): 以錯誤文字記入, 其後照常執行', async function() {
+            let { proxy, revoke } = Proxy.revocable([], {})
+            revoke()
+            let r = await settle(WBatch([
+                { prog: 'node', args: { a: 1 } },
+                { prog: 'node', args: ['-e', null] },
+                { prog: 'node', args: proxy },
+                progEcho('next'),
+            ]))
+            assert.ok(r.state === 'resolved', `實際 ${r.state} ${r.reason}`)
+            assert.strict.deepEqual(r.value.slice(0, 3), [
+                'invalid args: must be an array or a string',
+                'invalid args[1]: must be a string or a valid number',
+                'invalid args: must be an array or a string',
+            ])
+            assert.strict.equal(r.value[3].trim(), 'next')
+        })
+
+        it('輸出編碼: utf-8 之輸出不變; codeCmd 指定編碼者依其解碼; 非非空字串之 codeCmd 視為未給', async function() {
+            let big5 = ['-e', 'process.stdout.write(Buffer.from([0xb4, 0xfa, 0xb8, 0xd5]))'] //「測試」之 big5
+            let utf8 = ['-e', 'process.stdout.write("測試 ✓ 😀")']
+            let r = await settle(WBatch([
+                { prog: 'node', args: utf8 },
+                { prog: 'node', args: utf8, codeCmd: 123 },
+                { prog: 'node', args: big5, codeCmd: 'big5' },
+                { prog: 'node', args: big5, codeCmd: 'cp950' },
+                { prog: 'node', args: big5, codeCmd: 'utf8' },
+            ]))
+            assert.strict.deepEqual(r.value.slice(0, 5), ['測試 ✓ 😀', '測試 ✓ 😀', '測試', '測試', '\uFFFD\uFFFD\uFFFD\uFFFD'])
+        })
+
+        it('Windows 內建指令(系統字碼頁)之輸出於預設與無效之 codeCmd 下皆不出現取代字元, 內容與系統字碼頁解碼者相同', async function() {
+            if (process.platform !== 'win32') {
+                this.skip()
+            }
+            let args = ['/fi', 'PID eq 4', '/fo', 'csv'] //只列固定之系統行程(PID 4), 首列為在地化之標題
+            let r = await settle(WBatch([
+                { prog: 'ipconfig' },
+                { prog: 'tasklist', args: ['/fi', 'PID eq 4', '/fo', 'list'] },
+                { prog: 'tasklist', args, codeCmd: null },
+                { prog: 'tasklist', args: '/?', codeCmd: '' },
+                { prog: 'tasklist', args: '/?', codeCmd: 'system' },
+            ]))
+            assert.ok(r.state === 'resolved')
+            for (let i = 0; i < 5; i++) {
+                assert.ok(r.value[i].length > 20 && !/^(code|spawn)\[/.test(r.value[i]), `第 ${i} 項須執行成功: ${r.value[i].slice(0, 80)}`)
+                assert.ok(!r.value[i].includes('\uFFFD'), `第 ${i} 項不得含取代字元`)
+            }
+            assert.strict.equal(r.value[3], r.value[4])
+        })
+
+        it('timeout: 逾時者結束並以 timeout 起首之文字記入, 其後照常執行', async function() {
+            let r = await settle(WBatch([
+                { prog: 'node', args: ['-e', 'setInterval(() => {}, 1000)'], timeout: 400 },
+                progEcho('next'),
+                { ...progEcho('in-time'), timeout: 60000 },
+            ]))
+            assert.ok(r.state === 'resolved', `實際 ${r.state}`)
+            assert.strict.equal(r.value[0], 'timeout[400ms]:\n')
+            assert.strict.deepEqual(r.value.slice(1, 3).map((v) => v.trim()), ['next', 'in-time'])
+        })
+
+        it('讀標準輸入至結尾之程式: 啟動後標準輸入即關閉, 不給 timeout 亦正常結束且讀到 0 位元組', async function() {
+            //給 30 秒之時限只為失敗時不留下等待中之程式; 其訊息以 timeout 起首, 與正常結束可分
+            let code = 'let n = 0; process.stdin.on("data", (b) => { n += b.length }); process.stdin.on("end", () => { console.log("bytes=" + n) })'
+            let r = await settle(WBatch([
+                { prog: 'node', args: ['-e', code], timeout: 30000 },
+                progEcho('next'),
+            ]))
+            assert.ok(r.state === 'resolved', `實際 ${r.state}`)
+            assert.strict.deepEqual(r.value.slice(0, 2).map((v) => v.trim()), ['bytes=0', 'next'])
+        })
+
+        it('timeout 未給或無效(0、負數、非數字、Infinity)者不限時', async function() {
+            let r = await settle(WBatch([undefined, null, 0, -1, 'abc', Infinity].map((timeout, i) => ({ ...progEcho(`t${i}`), timeout }))))
+            assert.strict.deepEqual(r.value.slice(0, 6).map((v) => v.trim()), ['t0', 't1', 't2', 't3', 't4', 't5'])
+        })
+
+        it('找不到程式: 首兩行為錯誤碼, 末行說明找不到', async function() {
+            let r = await settle(WBatch([{ prog: 'no-such-prog-for-unit-test' }]))
+            assert.strict.equal(r.value[0], 'spawn[ENOENT]:\noperation failed (code ENOENT)\nprogram not found (on Windows, .bat and .cmd files such as npm must be run with cmd /c)')
+        })
+
+        it('不能直接執行者(權限不足、批次檔、非執行檔): 末行說明不能直接執行; 其他失敗不加說明', async function() {
+            let tail = '\nprogram cannot be run directly (on Windows, .bat and .cmd files such as npm must be run with cmd /c)'
+            for (let [code, t] of [['EACCES', tail], ['EINVAL', tail], ['EFTYPE', tail], ['EMFILE', ''], ['ENAMETOOLONG', '']]) {
+                let restore = failSpawn(code)
+                let r
+                try {
+                    r = await settle(WBatch([{ prog: 'node', args: '-v', codeCmd: 'utf8' }]))
+                }
+                finally {
+                    restore()
+                }
+                assert.strict.equal(r.value[0], `spawn[${code}]:\noperation failed (code ${code})${t}`)
+            }
+            //程式自身之輸出含相同字樣者不加說明
+            let r = await settle(WBatch([{ prog: 'node', args: ['-e', 'process.stdout.write("spawn[EINVAL]:");process.exitCode=3'] }]))
+            assert.strict.equal(r.value[0], 'code[3]:\nspawn[EINVAL]:')
+        })
+
+        it('Windows 之 .bat: 直接執行者說明不能直接執行; README 之範例(cmd /c call)可執行, 路徑與引數含空白皆可', async function() {
+            if (process.platform !== 'win32') {
+                this.skip()
+            }
+            let fd = path.join(mkdir('bat'), 'my tasks')
+            fs.mkdirSync(fd)
+            let fpBat = path.join(fd, 'job.bat')
+            fs.writeFileSync(fpBat, '@echo off\r\necho one=[%~1] two=[%~2]\r\n', 'utf8')
+            //範例取自 README 本文, 只把其中之路徑換成本夾具
+            let m = /^ {4}(\{ prog: 'cmd', .*\}),$/m.exec(fs.readFileSync('README.md', 'utf8').replaceAll('\r\n', '\n'))
+            assert.ok(m !== null, 'README 須有 cmd 之範例')
+            let item = JSON5.parse(m[1])
+            assert.strict.deepEqual(item, { prog: 'cmd', args: ['/c', 'call', 'C:\\my tasks\\job.bat', 'first argument', 'second'] })
+            item.args[2] = fpBat
+            let r = await settle(WBatch([{ prog: fpBat }, item]))
+            assert.ok(r.value[0].startsWith('spawn[EINVAL]:\n') && r.value[0].includes('\nprogram cannot be run directly '), r.value[0])
+            assert.strict.equal(r.value[1].trim(), 'one=[first argument] two=[second]')
+        })
+
+    })
+
+    describe('R9 行內輸入於呼叫當下讀為快照', function() {
+
+        it('呼叫後修改、刪除、補上元素之鍵與陣列內容: 皆不影響本次執行', async function() {
+            let fd = mkdir('snap')
+            let fdLog = path.join(fd, 'logs')
+            let echo = (s) => ['-e', `console.log(${JSON.stringify(s)})`]
+            let inp = [
+                { settings: { logFd: fdLog } },
+                { prog: 'node', args: echo('value') }, //改值
+                { prog: 'node', args: echo('inner') }, //改 args 之元素
+                { prog: 'node', args: echo('deleted') }, //刪鍵
+                { args: echo('added') }, //補上原本沒有之 prog
+                { prog: 'node', args: ['-e', 'setTimeout(() => console.log("slow"), 300)'] }, //補上原本沒有之 timeout
+                { prog: 'node', args: ['-e', 'process.stdout.write(Buffer.from("é"))'] }, //補上原本沒有之 codeCmd
+            ]
+            let pm = settle(WBatch(inp))
+            inp[0].settings.logWhenSuccess = true
+            inp[1].args = echo('CHANGED')
+            inp[2].args[1] = 'console.log("CHANGED")'
+            delete inp[3].prog
+            delete inp[3].args
+            inp[4].prog = 'node'
+            inp[5].timeout = 1
+            inp[6].codeCmd = 'latin1'
+            inp.push(progEcho('PUSHED'))
+            let r = await pm
+            assert.ok(r.state === 'resolved', `實際 ${r.state} ${r.reason}`)
+            assert.strict.deepEqual(r.value.slice(0, -1).map((v) => v.trim()), ['value', 'inner', 'deleted', 'invalid prog', 'slow', 'é'])
+            assert.strict.deepEqual(listLogs(fdLog), [], '呼叫後補上之 logWhenSuccess 不生效')
+        })
+
+        it('每個鍵只讀一次', async function() {
+            let counts = {}
+            let once = (name, o) => {
+                let r = {}
+                for (let k of Object.keys(o)) {
+                    Object.defineProperty(r, k, {
+                        enumerable: true,
+                        get() {
+                            counts[`${name}.${k}`] = (counts[`${name}.${k}`] || 0) + 1
+                            return o[k]
+                        },
+                    })
+                }
+                return r
+            }
+            let fdLog = path.join(mkdir('once'), 'logs')
+            let r = await settle(WBatch([
+                once('set', { settings: once('in', { logFd: fdLog, logWhenSuccess: true, logWhenError: true }), prog: null }),
+                once('run', { settings: null, prog: 'node', args: ['-e', 'console.log(1)'], codeCmd: 'utf8', timeout: 60000 }),
+            ]))
+            assert.ok(r.state === 'resolved', `實際 ${r.state} ${r.reason}`)
+            assert.strict.equal(r.value[0].trim(), '1')
+            assert.strict.deepEqual(counts, {
+                'set.settings': 1,
+                'set.prog': 1,
+                'in.logFd': 1,
+                'in.logWhenSuccess': 1,
+                'in.logWhenError': 1,
+                'run.settings': 1,
+                'run.prog': 1,
+                'run.args': 1,
+                'run.codeCmd': 1,
+                'run.timeout': 1,
+            })
+        })
+
+        it('陣列之空位略過, 不記為 invalid prog(行為不變)', async function() {
+            let inp = [progEcho('a')]
+            inp[2] = progEcho('c')
+            let r = await settle(WBatch(inp))
+            assert.strict.deepEqual(r.value.slice(0, -1).map((v) => v.trim()), ['a', 'c'])
+        })
+
+    })
+
+    describe('R6 同一行程同一秒內之下一次寫入由上次之後一號起試', function() {
+
+        let restoreClock = null
+        let restoreFs = null
+        let w = null
+        let touched = [] //本次呼叫查詢或寫入過之 log 檔名(不重複)
+
+        beforeEach(function() {
+            w = watch()
+            restoreClock = freezeClock()
+            let oris = {}
+            for (let k of ['statSync', 'lstatSync', 'writeFileSync']) {
+                oris[k] = fs[k]
+                fs[k] = function(p, ...rest) {
+                    let fn = path.basename(String(p))
+                    if (/^(success|error)-.*\.log$/.test(fn) && !touched.includes(fn)) {
+                        touched.push(fn)
+                    }
+                    return oris[k].call(fs, p, ...rest)
+                }
+            }
+            restoreFs = () => {
+                Object.assign(fs, oris)
+            }
+        })
+
+        afterEach(function() {
+            restoreFs()
+            restoreClock()
+            w.restore()
+        })
+
+        async function write(fdLog) {
+            touched = []
+            let r = await settle(WBatch([{ settings: { logFd: fdLog, logWhenSuccess: true } }]))
+            assert.ok(r.state === 'resolved')
+            return touched
+        }
+
+        it('第 k 次只碰第 k 號之檔(次數不隨既有檔數增加); 另一資料夾與另一類型各自由無序號起', async function() {
+            let fd = mkdir('seqnext')
+            let fdLog = path.join(fd, 'logs')
+            for (let k = 1; k <= 12; k++) {
+                assert.strict.deepEqual(await write(fdLog), [`success-${TS}${k === 1 ? '' : `_${k}`}.log`])
+            }
+            assert.strict.equal(listLogs(fdLog).length, 12)
+            assert.strict.deepEqual(await write(path.join(fd, 'other')), [`success-${TS}.log`])
+            touched = []
+            await settle(WBatch([{ settings: { logFd: fdLog } }, revoked()]))
+            assert.strict.deepEqual(touched, [`error-${TS}.log`])
+        })
+
+        it('同一資料夾之相對與絕對路徑、有無尾端分隔字元共用序號', async function() {
+            let fdLog = path.join(mkdir('seqrel'), 'logs')
+            await write(path.relative(process.cwd(), fdLog))
+            assert.strict.deepEqual(await write(fdLog), [`success-${TS}_2.log`])
+            assert.strict.deepEqual(await write(fdLog + path.sep), [`success-${TS}_3.log`])
+        })
+
+        it('換秒後由無序號起; 時鐘撥回原秒時仍不覆蓋既有檔', async function() {
+            let fdLog = path.join(mkdir('seqsec'), 'logs')
+            await write(fdLog)
+            await write(fdLog)
+            let FD = globalThis.Date
+            globalThis.Date = class extends FD {
+
+                constructor(...args) {
+                    if (args.length === 0) {
+                        super(FD.now() + 1000)
+                    }
+                    else {
+                        super(...args)
+                    }
+                }
+
+                static now() {
+                    return FD.now() + 1000
+                }
+
+            }
+            try {
+                assert.strict.deepEqual(await write(fdLog), ['success-20261219123457.log'])
+            }
+            finally {
+                globalThis.Date = FD
+            }
+            let olds = listLogs(fdLog)
+            assert.strict.deepEqual(await write(fdLog), [`success-${TS}.log`, `success-${TS}_2.log`, `success-${TS}_3.log`])
+            assert.strict.deepEqual(listLogs(fdLog), [...olds, `success-${TS}_3.log`].sort())
+        })
+
+        it('下一號已被他行程占用: 不覆蓋, 改用再下一號', async function() {
+            let fdLog = path.join(mkdir('seqother'), 'logs')
+            await write(fdLog)
+            fs.writeFileSync(path.join(fdLog, `success-${TS}_2.log`), 'other', 'utf8')
+            assert.strict.deepEqual(await write(fdLog), [`success-${TS}_2.log`, `success-${TS}_3.log`])
+            assert.strict.equal(fs.readFileSync(path.join(fdLog, `success-${TS}_2.log`), 'utf8'), 'other')
+        })
+
+        it('寫入失敗者不記序號, 下一次仍由原號起', async function() {
+            let fdLog = path.join(mkdir('seqfail'), 'logs')
+            let ori = fs.writeFileSync
+            fs.writeFileSync = () => {
+                throw Object.assign(new Error('denied'), { code: 'EACCES' })
+            }
+            try {
+                await write(fdLog)
+            }
+            finally {
+                fs.writeFileSync = ori
+            }
+            assert.strict.equal(w.errs.length, 1)
+            assert.strict.deepEqual(await write(fdLog), [`success-${TS}.log`])
+        })
+
+        it('本行程已用至上限 _1000: 再寫只試上限一次, 回報失敗而不覆蓋', async function() {
+            let fdLog = path.join(mkdir('seqcap'), 'logs')
+            fs.mkdirSync(fdLog)
+            for (let i = 1; i <= 999; i++) {
+                fs.writeFileSync(path.join(fdLog, `success-${TS}${i === 1 ? '' : `_${i}`}.log`), 'old', 'utf8')
+            }
+            await write(fdLog)
+            assert.strict.deepEqual(w.errs, [])
+            let last = fs.readFileSync(path.join(fdLog, `success-${TS}_1000.log`), 'utf8')
+            assert.strict.deepEqual(await write(fdLog), [`success-${TS}_1000.log`])
+            assert.strict.deepEqual(w.errs, ['failed to output success: invalid fp: must not already exist'])
+            assert.strict.equal(fs.readFileSync(path.join(fdLog, `success-${TS}_1000.log`), 'utf8'), last)
+            assert.strict.equal(listLogs(fdLog).length, 1000)
         })
 
     })
