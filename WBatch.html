@@ -76,20 +76,25 @@
     <dt class="tag-description">Description:</dt>
     <dd class="tag-description"><ul class="dummy"><li><p>背景執行程序</p>
 <p>輸入為由設定項與工作項組成之陣列(或內容為此陣列之JSON5設定檔路徑字串)，先依序處理全部設定項，再依序執行全部工作項(循序，一項完成才執行下一項)。
-設定檔之內容與行內陣列走同一檢測(單一位置，先於任何設定之套用與工作之執行)：須為非空陣列，空陣列、僅含空元素之單項陣列(如[null]、[''])、非陣列之值(物件含空物件與以鍵對應各項之物件映射、字串、數字、null、布林)皆為無效，整體以同一固定訊息'input is not a string for path of json file or not an array for settings' reject；元素層級之無效(非物件、prog無效)不使整體reject，記入'invalid prog'。
-設定項為{ settings: { logFd, logWhenSuccess, logWhenError } }，工作項為{ prog, args }，prog為非空字串之程式名稱，args為字串或字串陣列，執行失敗之工作項以錯誤文字記入回傳訊息而不使整體失敗，無效之prog(非非空字串)記入'invalid prog'。
+設定檔之內容與行內陣列走同一檢測(單一位置，先於任何設定之套用與工作之執行)：須為非空陣列，空陣列、僅含空元素之單項陣列(如[null]、[''])、非陣列之值(物件含空物件與以鍵對應各項之物件映射、字串、數字、null、布林)皆為無效，整體以同一固定訊息'input is not a string for path of json file or not an array for settings' reject；元素層級之無效(非物件、prog無效)不使整體reject，記入'invalid prog'。設定檔無法讀取時以Error reject，訊息為'failed to read the settings file (code &lt;錯誤碼&gt;)'(不帶路徑，錯誤碼另存於code)。
+設定項為{ settings: { logFd, logWhenSuccess, logWhenError } }，工作項為{ prog, args, codeCmd, timeout }，prog為非空字串之程式名稱，args為字串或字串陣列，執行失敗之工作項以錯誤文字記入回傳訊息而不使整體失敗，無效之prog(非非空字串)記入'invalid prog'。
+給了(非undefined與null)settings之元素為設定項，settings非物件、或同一元素另給了prog者為設定錯誤，整體reject固定訊息'invalid inp[&lt;索引&gt;].settings: must be an object'或'invalid inp[&lt;索引&gt;]: must not have both settings and prog'(不帶輸入值)，且先於任何工作之執行。
+行內之inp於呼叫當下讀完(每鍵只讀一次)，其後對inp與其元素之修改不影響本次執行。
+程式不經shell執行，無法啟動者之文字為'spawn[&lt;錯誤碼&gt;]:'起首，末行說明是找不到(program not found)或不能直接執行(program cannot be run directly)；Windows之.bat、.cmd(含npm)不能直接執行，須以prog為'cmd'、args為['/c', 'call', &lt;檔案&gt;, ...]呼叫。
+程式得不到輸入：其標準輸入於啟動後立即關閉，讀標準輸入至結尾才結束之程式得以正常結束。其餘可能不結束之程式須給timeout，否則一直等待。
 設定每次呼叫各自持有，前次呼叫之設定不會殘留至下次，同時進行之多次呼叫亦不互相影響；未給設定者取預設(不寫log)。
 設定項之logFd為寫入目標，給了(非undefined與null)即須為非空字串、不含NUL字元且不得為既有之檔案，否則整體reject固定訊息(不帶輸入值)，且先於任何工作之執行(含置於工作項之後之設定項)。logFd之相對路徑以執行時之工作目錄為基準(由排程呼叫時常為系統資料夾，故建議給絕對路徑)。設定檔路徑與logFd為連結者以其所指判定。
 log檔名為'&lt;success|error&gt;-&lt;年月日時分秒&gt;.log'，不覆蓋既有之檔案：同名檔已存在(如同一秒內之第二次寫入)者依序改為'&lt;類型&gt;-&lt;年月日時分秒&gt;_2.log'、'_3.log'，至'_1000.log'皆已存在則視為寫log失敗。
 logWhenSuccess、logWhenError給了而非布林者視為未給(沿用前一設定項之值或預設)。
 寫log之失敗(如logFd於執行期間變為檔案、無寫入權限)與工作之成敗分開：工作已執行完畢，故失敗不改變回傳或reject之內容，不使Promise懸置，只以console.error回報'failed to output &lt;類型&gt;: &lt;原因&gt;'(回報本身拋錯亦不外拋)；寫入成功時以console.log印出'output &lt;類型&gt; to: &lt;絕對路徑&gt;'。
-呼叫因設定無效(如logFd無效)而reject時，若在其之前已套用有效之logFd且logWhenError不為false，該次reject仍會寫error log至該前一設定項之資料夾。</p></li></ul></dd>
+呼叫因設定無效(如logFd無效)而reject時，若在其之前已套用有效之logFd且logWhenError不為false(含被拒之設定項本身所給者)，該次reject仍會寫error log至該前一設定項之資料夾。
+error log之內容為reject之文字，reject之值非字串(如Error)者取其錯誤訊息，不含堆疊；帶系統錯誤碼者只寫'operation failed (code &lt;錯誤碼&gt;)'，不含路徑。</p></li></ul></dd>
     
 
     
     <dt class="tag-source">Source:</dt>
     <dd class="tag-source"><ul class="dummy"><li>
-        <a href="WBatch.mjs.html">WBatch.mjs</a>, <a href="WBatch.mjs.html#line87">line 87</a>
+        <a href="WBatch.mjs.html">WBatch.mjs</a>, <a href="WBatch.mjs.html#line149">line 149</a>
     </li></ul></dd>
     
 
@@ -204,6 +209,8 @@ logWhenSuccess、logWhenError給了而非布林者視為未給(沿用前一設�
         
 
         
+        <th>Default</th>
+        
 
         <th class="last">Description</th>
     </tr>
@@ -240,6 +247,10 @@ logWhenSuccess、logWhenError給了而非布林者視為未給(沿用前一設�
             
 
             
+                <td class="default">
+                
+                </td>
+            
 
             <td class="description last"><p>設定項，內含鍵logFd(寫入log之資料夾路徑，預設不寫log，不存在時自動建立)、logWhenSuccess(布林，成功時是否寫log，預設false)、logWhenError(布林，失敗時是否寫log，預設true)</p></td>
         </tr>
@@ -273,6 +284,10 @@ logWhenSuccess、logWhenError給了而非布林者視為未給(沿用前一設�
                 </td>
             
 
+            
+                <td class="default">
+                
+                </td>
             
 
             <td class="description last"><p>工作項，執行之程式名稱</p></td>
@@ -311,8 +326,92 @@ logWhenSuccess、logWhenError給了而非布林者視為未給(沿用前一設�
             
 
             
+                <td class="default">
+                
+                </td>
+            
 
-            <td class="description last"><p>工作項，執行之參數，字串視為單一參數，多參數須給陣列</p></td>
+            <td class="description last"><p>工作項，執行之參數，字串(含空字串)視為單一參數，多參數須給陣列，未給則無參數</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>codeCmd</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">String</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>'auto'</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>工作項，程式輸出之編碼，預設'auto'為先以utf-8解碼，遇非utf-8之輸出改用系統字碼頁；可給'utf8'、'big5'、'cp950'等，非非空字串者視為未給，不支援之編碼名稱以utf-8解碼</p></td>
+        </tr>
+
+    
+
+        <tr>
+            
+                <td class="name"><code>timeout</code></td>
+            
+
+            <td class="type">
+            
+                
+<span class="param-type">Number</span>
+
+
+
+            
+            </td>
+
+            
+                <td class="attributes">
+                
+                    &lt;optional><br>
+                
+
+                
+
+                
+                </td>
+            
+
+            
+                <td class="default">
+                
+                    <code>null</code>
+                
+                </td>
+            
+
+            <td class="description last"><p>工作項，執行時限之毫秒數，逾時即結束該程式及其子孫程序並以'timeout[&lt;毫秒&gt;ms]:'起首之文字記入回傳訊息，其後之工作項照常執行；未給或非大於0之有效數字者不限時，預設null</p></td>
         </tr>
 
     
@@ -345,7 +444,7 @@ logWhenSuccess、logWhenError給了而非布林者視為未給(沿用前一設�
 
         
 <div class="param-desc">
-    <p>回傳Promise，revolve回傳成功訊息(陣列，依序為各工作項之輸出與結尾'finish at ...'之完成時間)，reject回傳錯誤訊息(輸入或設定檔內容之形狀無效、設定檔無法讀取或解析、logFd無效等)</p>
+    <p>回傳Promise，resolve回傳成功訊息(陣列，依序為各工作項之輸出與結尾'finish at ...'之完成時間)，reject回傳錯誤訊息(輸入或設定檔內容之形狀無效、設定檔無法讀取或解析、logFd無效等)</p>
 </div>
 
 
@@ -404,7 +503,7 @@ logWhenSuccess、logWhenError給了而非布林者視為未給(沿用前一設�
 <br class="clear">
 
 <footer>
-    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Mon Dec 28 2026 06:53:25 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
+    Documentation generated by <a href="https://github.com/jsdoc3/jsdoc">JSDoc 4.0.5</a> on Wed Dec 30 2026 01:35:58 GMT+0800 (台北標準時間) using the <a href="https://github.com/clenemt/docdash">docdash</a> theme.
 </footer>
 
 <script>prettyPrint();</script>
