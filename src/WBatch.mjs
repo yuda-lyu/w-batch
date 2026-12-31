@@ -2,15 +2,15 @@ import path from 'path'
 import fs from 'fs'
 import JSON5 from 'json5'
 import get from 'lodash-es/get.js'
-import dropRightWhile from 'lodash-es/dropRightWhile.js'
 import isearr from 'wsemi/src/isearr.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isstr from 'wsemi/src/isstr.mjs'
 import isbol from 'wsemi/src/isbol.mjs'
-import isobj from 'wsemi/src/isobj.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 import pmSeries from 'wsemi/src/pmSeries.mjs'
 import chkPath from 'wsemi/src/chkPath.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
+import fsChkFileTarget from 'wsemi/src/fsChkFileTarget.mjs'
 import fsCreateFile from 'wsemi/src/fsCreateFile.mjs'
 import getErrorMessage from 'wsemi/src/getErrorMessage.mjs'
 import now2str from 'wsemi/src/now2str.mjs'
@@ -55,12 +55,14 @@ async function readSetting(fpSetting) {
 }
 
 
-//trimTail, 去掉路徑尾端之分隔字元與'.'段, 只供判定是否為既有檔案: 非Windows之系統對'<檔案>/'查詢狀態會失敗而看似不存在
-//  只去尾端而不用path.resolve: 其以字面化簡'..', 遇連結時會指到另一處; 反斜線只於Windows為分隔字元
-//  根目錄會成為空字串或磁碟代號, 兩者皆不會被判為檔案, 結果與未去尾者相同
-function trimTail(fd) {
-    let segs = fd.split(path.sep === '/' ? '/' : /[\\/]/)
-    return dropRightWhile(segs, (seg) => seg === '' || seg === '.').join(path.sep)
+//getFdPre, log檔路徑之前段(logFd補上結尾之分隔字元), 入口之檢測與寫log共用, 使所檢測者即所寫入者
+//  連續之分隔字元併為一個(起首者除外, 其為網路共用或命名空間之前綴): 非Windows之系統對'<檔案>/'查詢狀態會失敗, 逐層往上找既存項目時會略過該檔案
+//  不用path.join或path.resolve: 其以字面化簡'..', 遇連結時會指到另一處; 反斜線只於Windows為分隔字元
+function getFdPre(fd) {
+    if (strright(fd, 1) !== path.sep) {
+        fd += path.sep
+    }
+    return fd.replace(path.sep === '/' ? /([^/])\/{2,}/g : /([^\\/])[\\/]{2,}/g, (m, c) => `${c}${path.sep}`)
 }
 
 
@@ -107,25 +109,25 @@ function getRejectText(v) {
  * 輸入為由設定項與工作項組成之陣列(或內容為此陣列之JSON5設定檔路徑字串)，先依序處理全部設定項，再依序執行全部工作項(循序，一項完成才執行下一項)。
  * 設定檔之內容與行內陣列走同一檢測(單一位置，先於任何設定之套用與工作之執行)：須為非空陣列，空陣列、僅含空元素之單項陣列(如[null]、[''])、非陣列之值(物件含空物件與以鍵對應各項之物件映射、字串、數字、null、布林)皆為無效，整體以同一固定訊息'input is not a string for path of json file or not an array for settings' reject；元素層級之無效(非物件、prog無效)不使整體reject，記入'invalid prog'。設定檔無法讀取時以Error reject，訊息為'failed to read the settings file (code <錯誤碼>)'(不帶路徑，錯誤碼另存於code)。
  * 設定項為{ settings: { logFd, logWhenSuccess, logWhenError } }，工作項為{ prog, args, codeCmd, timeout }，prog為非空字串之程式名稱，args為字串或字串陣列，執行失敗之工作項以錯誤文字記入回傳訊息而不使整體失敗，無效之prog(非非空字串)記入'invalid prog'。
- * 給了(非undefined與null)settings之元素為設定項，settings非物件、或同一元素另給了prog者為設定錯誤，整體reject固定訊息'invalid inp[<索引>].settings: must be an object'或'invalid inp[<索引>]: must not have both settings and prog'(不帶輸入值)，且先於任何工作之執行。
+ * 給了(非undefined與null)settings之元素為設定項，settings非一般物件(類別實例、陣列、函數等皆非)、或同一元素另給了prog者為設定錯誤，整體reject固定訊息'invalid inp[<索引>].settings: must be an object'或'invalid inp[<索引>]: must not have both settings and prog'(不帶輸入值)，且先於任何工作之執行。
  * 行內之inp於呼叫當下讀完(每鍵只讀一次)，其後對inp與其元素之修改不影響本次執行。
- * 程式不經shell執行，無法啟動者之文字為'spawn[<錯誤碼>]:'起首，末行說明是找不到(program not found)或不能直接執行(program cannot be run directly)；Windows之.bat、.cmd(含npm)不能直接執行，須以prog為'cmd'、args為['/c', 'call', <檔案>, ...]呼叫。
+ * 程式不經shell執行，無法啟動者之文字為'spawn[<錯誤碼>]:'起首；找不到(錯誤碼ENOENT)與不能直接執行(錯誤碼EACCES、EFTYPE、EINVAL)兩類另有末行說明(program not found、program cannot be run directly)，其餘錯誤碼沒有末行說明；Windows之.bat、.cmd(含npm)不能直接執行，須以prog為'cmd'、args為['/c', 'call', <檔案>, ...]呼叫。
  * 程式得不到輸入：其標準輸入於啟動後立即關閉，讀標準輸入至結尾才結束之程式得以正常結束。其餘可能不結束之程式須給timeout，否則一直等待。
  * 設定每次呼叫各自持有，前次呼叫之設定不會殘留至下次，同時進行之多次呼叫亦不互相影響；未給設定者取預設(不寫log)。
- * 設定項之logFd為寫入目標，給了(非undefined與null)即須為非空字串、不含NUL字元且不得為既有之檔案，否則整體reject固定訊息(不帶輸入值)，且先於任何工作之執行(含置於工作項之後之設定項)。logFd之相對路徑以執行時之工作目錄為基準(由排程呼叫時常為系統資料夾，故建議給絕對路徑)。設定檔路徑與logFd為連結者以其所指判定。
- * log檔名為'<success|error>-<年月日時分秒>.log'，不覆蓋既有之檔案：同名檔已存在(如同一秒內之第二次寫入)者依序改為'<類型>-<年月日時分秒>_2.log'、'_3.log'，至'_1000.log'皆已存在則視為寫log失敗。
+ * 設定項之logFd為寫入目標，給了(非undefined與null)即須為非空字串、不含NUL字元，且其內可寫入log檔(判定同wsemi之fsChkFileTarget：本身與其上層皆不得為既有之檔案或所指不存在之連結，不得有純空白之段；Windows另不得有以點或空白結尾之段、不含副檔名之保留名如nul與con，以及<>:"|?*與控制字元)，否則整體reject固定訊息('invalid settings.logFd: '起首，不帶輸入值)，且先於任何工作之執行(含置於工作項之後之設定項)。權限與磁碟空間不在此檢測之內。logFd之相對路徑以執行時之工作目錄為基準(由排程呼叫時常為系統資料夾，故建議給絕對路徑)。設定檔路徑與logFd為連結者以其所指判定。
+ * log檔名為'<success|error>-<年月日時分秒>.log'，不覆蓋既有之檔案：同名檔已存在者依序改為'<類型>-<年月日時分秒>_2.log'、'_3.log'，至'_1000.log'皆已存在則視為寫log失敗。同一行程於同一秒內對同一資料夾再寫同類型者，由自己上次所用之後一號起試，其間被刪除之較小號不再使用。
  * logWhenSuccess、logWhenError給了而非布林者視為未給(沿用前一設定項之值或預設)。
- * 寫log之失敗(如logFd於執行期間變為檔案、無寫入權限)與工作之成敗分開：工作已執行完畢，故失敗不改變回傳或reject之內容，不使Promise懸置，只以console.error回報'failed to output <類型>: <原因>'(回報本身拋錯亦不外拋)；寫入成功時以console.log印出'output <類型> to: <絕對路徑>'。
+ * 寫log之失敗(如logFd於執行期間變為檔案、無寫入權限、磁碟空間不足)與工作之成敗分開：工作已執行完畢，故失敗不改變回傳或reject之內容，不使Promise懸置，只以console.error回報'failed to output <類型>: <原因>'(回報本身拋錯亦不外拋)；寫入成功時以console.log印出'output <類型> to: <絕對路徑>'。
  * 呼叫因設定無效(如logFd無效)而reject時，若在其之前已套用有效之logFd且logWhenError不為false(含被拒之設定項本身所給者)，該次reject仍會寫error log至該前一設定項之資料夾。
  * error log之內容為reject之文字，reject之值非字串(如Error)者取其錯誤訊息，不含堆疊；帶系統錯誤碼者只寫'operation failed (code <錯誤碼>)'，不含路徑。
  *
  * @class
  * @param {Array|String} inp 輸入設定陣列或設定檔名稱字串
- * @param {Object} [inp[].settings] 設定項，內含鍵logFd(寫入log之資料夾路徑，預設不寫log，不存在時自動建立)、logWhenSuccess(布林，成功時是否寫log，預設false)、logWhenError(布林，失敗時是否寫log，預設true)
+ * @param {Object} [inp[].settings] 設定項，須為一般物件，內含鍵logFd(寫入log之資料夾路徑，預設不寫log，不存在時自動建立)、logWhenSuccess(布林，成功時是否寫log，預設false)、logWhenError(布林，失敗時是否寫log，預設true)
  * @param {String} [inp[].prog] 工作項，執行之程式名稱
  * @param {String|Array} [inp[].args] 工作項，執行之參數，字串(含空字串)視為單一參數，多參數須給陣列，未給則無參數
  * @param {String} [inp[].codeCmd='auto'] 工作項，程式輸出之編碼，預設'auto'為先以utf-8解碼，遇非utf-8之輸出改用系統字碼頁；可給'utf8'、'big5'、'cp950'等，非非空字串者視為未給，不支援之編碼名稱以utf-8解碼
- * @param {Number} [inp[].timeout=null] 工作項，執行時限之毫秒數，逾時即結束該程式及其子孫程序並以'timeout[<毫秒>ms]:'起首之文字記入回傳訊息，其後之工作項照常執行；未給或非大於0之有效數字者不限時，預設null
+ * @param {Number|String} [inp[].timeout=null] 工作項，執行時限之毫秒數，須為大於0至2147483647之數字，數字字串亦可(如'5000')，逾時即結束該程式及其子孫程序並以'timeout[<毫秒>ms]:'起首之文字記入回傳訊息，其後之工作項照常執行；未給或其餘之值(含超過2147483647者)不限時，預設null
  * @returns {Promise} 回傳Promise，resolve回傳成功訊息(陣列，依序為各工作項之輸出與結尾'finish at ...'之完成時間)，reject回傳錯誤訊息(輸入或設定檔內容之形狀無效、設定檔無法讀取或解析、logFd無效等)
  * @example
  *
@@ -163,12 +165,8 @@ async function WBatch(inp) {
             return msgErr
         }
 
-        //既有之檔案不可能作為資料夾使用, 先拒絕, 避免工作執行完畢才發現寫不出log; 連結以其所指判定
-        if (fsIsFile(trimTail(v), { followLink: true })) {
-            return 'invalid settings.logFd: must be a folder path, not an existing file'
-        }
-
-        return ''
+        //以其內之一個檔案路徑判定可否寫入, 避免工作執行完畢才發現寫不出log; 只查狀態而不建立, 檔名取不會與log檔或其他項目同名者
+        return fsChkFileTarget(`${getFdPre(v)}w-batch-check.log`, 'settings.logFd')
     }
 
     async function core(inp) {
@@ -213,7 +211,7 @@ async function WBatch(inp) {
                 }
 
                 //check, 設定錯誤即整次拒絕, 不可靜默略過其內之設定或程式
-                if (!isobj(settings)) {
+                if (!isPlainObj(settings)) {
                     return `invalid inp[${i}].settings: must be an object`
                 }
 
@@ -300,10 +298,7 @@ async function WBatch(inp) {
         try {
 
             //fd
-            let fd = cfg.logFd
-            if (strright(fd, 1) !== path.sep) {
-                fd += path.sep
-            }
+            let fd = getFdPre(cfg.logFd)
 
             //ts, c, 錯誤先轉為文字, 不直接序列化(Error會得到空物件)
             let ts = now2strp()

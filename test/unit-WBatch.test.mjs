@@ -520,7 +520,7 @@ describe('WBatch(src)', function() {
                 w.restore()
             }
             assert.ok(r.state === 'rejected', `須 reject, 實際 ${r.state}`)
-            assert.strict.equal(r.reason, 'invalid settings.logFd: must be a folder path, not an existing file')
+            assert.strict.equal(r.reason, 'invalid settings.logFd: must be under a folder')
             assert.ok(!r.reason.includes(fd), '訊息不回顯輸入值(K9)')
             assert.ok(!fs.existsSync(fpMark), '入口檢測須先於任何副作用: 工作不得被執行')
             assert.strict.deepEqual(w.unhandled, [])
@@ -586,7 +586,7 @@ describe('WBatch(src)', function() {
             let fpMark = path.join(fd, 'mark.txt')
             let r = await settle(WBatch([progMark(fpMark), { settings: { logFd: fpFile } }]))
             assert.ok(r.state === 'rejected')
-            assert.strict.equal(r.reason, 'invalid settings.logFd: must be a folder path, not an existing file')
+            assert.strict.equal(r.reason, 'invalid settings.logFd: must be under a folder')
             assert.ok(!fs.existsSync(fpMark))
         })
 
@@ -667,10 +667,103 @@ describe('WBatch(src)', function() {
             assert.strict.deepEqual(w.errs, [])
         })
 
-        it('logFd 為純空白字串仍通過入口檢測(與非空字串同, 未另拒)', async function() {
-            //spec(R3 刻意不做): 空白字串視為有效字串; 不開 logWhenSuccess, 不寫任何檔
-            let r = await settle(WBatch([{ settings: { logFd: '   ' } }, { prog: 'node', args: '-v' }]))
-            assert.ok(r.state === 'resolved', `實際 ${r.state} ${r.reason}`)
+        //給了而寫不出 log 之 logFd: [名稱, 相對於夾具之路徑, 訊息, 是否只在 Windows 為無效]
+        let msgWinName = 'must not contain a name that is reserved on Windows or ends with a dot or space'
+        let msgBadChar = 'must not contain a parent folder name with control characters or <>:"|?*'
+        for (let [name, rel, msg, onlyWin] of [
+            ['結尾為點', 'logs.', msgWinName, true],
+            ['結尾為空白', 'logs ', msgWinName, true],
+            ['中段以點結尾', 'a./logs', msgWinName, true],
+            ['保留名 nul', 'nul', msgWinName, true],
+            ['保留名 con', 'con', msgWinName, true],
+            ['含 |', 'a|b', msgBadChar, true],
+            ['含 *', 'a*b', msgBadChar, true],
+            ['上層為檔案', 'afile.txt/sub', 'must be under a folder', false],
+            ['上層為檔案而分隔字元重複', 'afile.txt//sub', 'must be under a folder', false],
+            ['含純空白之段', 'x/  /logs', 'must not contain a blank path segment', false],
+        ]) {
+            it(`logFd 寫不出 log 者(${name}): 入口即拒固定訊息(不帶輸入值), 工作未執行, 不建立任何項目`, async function() {
+                if (onlyWin && process.platform !== 'win32') {
+                    this.skip()
+                }
+                //spec(R3 第 1 點): 於開始任何工作之前判定 log 檔可否寫入, 不合即拒; 設定項置於工作項之後亦然
+                let fd = mkdir('nowrite')
+                fs.writeFileSync(path.join(fd, 'afile.txt'), 'x')
+                let fpMark = path.join(fd, 'mark.txt')
+                let w = watch()
+                let r
+                try {
+                    r = await settle(WBatch([progMark(fpMark), { settings: { logFd: `${fd}/${rel}`, logWhenSuccess: true } }]))
+                    await yieldLoop()
+                }
+                finally {
+                    w.restore()
+                }
+                assert.ok(r.state === 'rejected', `須 reject, 實際 ${r.state}`)
+                assert.strict.equal(r.reason, `invalid settings.logFd: ${msg}`)
+                assert.strict.deepEqual(fs.readdirSync(fd), ['afile.txt'], '工作不得被執行, 亦不得建立資料夾')
+                assert.strict.deepEqual([w.logs, w.errs, w.unhandled], [[], [], []])
+            })
+        }
+
+        it('logFd 為純空白字串: 入口即拒, 工作未執行', async function() {
+            let fpMark = path.join(mkdir('blank'), 'mark.txt')
+            let r = await settle(WBatch([{ settings: { logFd: '   ' } }, progMark(fpMark)]))
+            assert.ok(r.state === 'rejected', `須 reject, 實際 ${r.state}`)
+            assert.strict.equal(r.reason, 'invalid settings.logFd: must not contain a blank path segment')
+            assert.ok(!fs.existsSync(fpMark), '工作不得被執行')
+        })
+
+        it('logFd 之上層為連結: 所指不存在者入口即拒, 所指為資料夾者照常寫 log', async function() {
+            let fd = mkdir('linkup')
+            fs.mkdirSync(path.join(fd, 'real'))
+            let links = [['gone', 'lk1'], ['real', 'lk2']].map(([to, name]) => {
+                fs.symlinkSync(path.join(fd, to), path.join(fd, name), 'junction')
+                return path.join(fd, name)
+            })
+            try {
+                let fpMark = path.join(fd, 'mark.txt')
+                let r = await settle(WBatch([{ settings: { logFd: links[0] } }, progMark(fpMark)]))
+                assert.strict.equal(r.reason, 'invalid settings.logFd: must be under a folder')
+                assert.ok(!fs.existsSync(fpMark), '工作不得被執行')
+                let r2 = await settle(WBatch([{ settings: { logFd: path.join(links[1], 'n'), logWhenSuccess: true } }, progMark(fpMark)]))
+                assert.ok(r2.state === 'resolved', `實際 ${r2.state} ${r2.reason}`)
+                assert.strict.equal(listLogs(path.join(fd, 'real', 'n')).length, 1)
+            }
+            finally {
+                links.forEach((v) => fs.unlinkSync(v)) //只拆連結
+            }
+        })
+
+        it('有效之 logFd 照常執行並寫 log: 不存在而可建立、已存在、相對、結尾帶分隔字元、帶副檔名之保留名', async function() {
+            let fd = mkdir('valid')
+            fs.mkdirSync(path.join(fd, 'exist'))
+            let vs = [
+                [path.join(fd, 'new', 'b', 'c'), 'new/b/c'],
+                [path.join(fd, 'exist'), 'exist'],
+                [path.relative(process.cwd(), path.join(fd, 'rel')), 'rel'],
+                [`./${path.relative(process.cwd(), path.join(fd, 'rel2')).replaceAll('\\', '/')}`, 'rel2'],
+                [`${fd}/tail1/`, 'tail1'],
+                [`${fd}/tail2${path.sep}`, 'tail2'],
+                [`${fd}/tail3//`, 'tail3'],
+                [`${fd}/mid//b`, 'mid/b'],
+                [path.join(fd, 'con.d'), 'con.d'],
+                [path.join(fd, ' 記 錄'), ' 記 錄'],
+            ]
+            for (let [v, rel] of vs) {
+                let w = watch()
+                let r
+                try {
+                    r = await settle(WBatch([{ settings: { logFd: v, logWhenSuccess: true } }]))
+                }
+                finally {
+                    w.restore()
+                }
+                assert.ok(r.state === 'resolved', `[${rel}] 實際 ${r.state} ${r.reason}`)
+                let fns = listLogs(path.join(fd, rel))
+                assert.strict.equal(fns.length, 1, rel)
+                assert.strict.deepEqual([w.logs, w.errs], [[`output success to: ${path.join(fd, rel, fns[0])}`], []], rel)
+            }
         })
 
         it('logFd 為指向既有檔案之連結: 入口即拒, 工作未執行', async function() {
@@ -688,7 +781,7 @@ describe('WBatch(src)', function() {
                 restore()
             }
             assert.ok(r.state === 'rejected', `須 reject, 實際 ${r.state}`)
-            assert.strict.equal(r.reason, 'invalid settings.logFd: must be a folder path, not an existing file')
+            assert.strict.equal(r.reason, 'invalid settings.logFd: must be under a folder')
             assert.ok(!fs.existsSync(fpMark), '工作不得被執行')
         })
 
@@ -766,53 +859,6 @@ describe('WBatch(src)', function() {
             assert.ok(!w.logs.some((v) => v.startsWith('output success to: ')), '失敗時不印 output success')
             assert.strict.deepEqual(w.unhandled, [], '不得另生 unhandledRejection')
             assert.ok(fs.statSync(fdLog).isFile(), '前提: logFd 確為檔案')
-        })
-
-        it('logFd 之祖先為既有檔案(入口檢測無法預知): 同樣只回報寫 log 失敗, 工作結果照常 resolve', async function() {
-            let fd = mkdir('ancestor')
-            let fpFile = path.join(fd, 'afile.txt')
-            fs.writeFileSync(fpFile, 'x')
-            let w = watch()
-            let r
-            try {
-                r = await settle(WBatch([
-                    { settings: { logFd: path.join(fpFile, 'sub'), logWhenSuccess: true } },
-                    { prog: 'node', args: '-v' },
-                ]))
-                await yieldLoop()
-            }
-            finally {
-                w.restore()
-            }
-            assert.ok(r.state === 'resolved' && r.value.length === 2, `須 resolve, 實際 ${r.state}`)
-            assert.ok(w.errs.length === 1 && w.errs[0].startsWith('failed to output success: '))
-            assert.strict.deepEqual(w.unhandled, [])
-        })
-
-        it('Windows 之 logFd 任一段以點或空白結尾、或為不含副檔名之保留名: 不建立資料夾, 只回報寫 log 失敗, 工作結果照常 resolve', async function() {
-            if (process.platform !== 'win32') {
-                this.skip()
-            }
-            //wsemi 1.9.128 起之建立類函數拒絕此類名稱(其他程式開不了、刪不掉)
-            let fd = mkdir('winname')
-            for (let name of ['logs.', 'logs ', 'CON', path.join('NUL', 'sub')]) {
-                let w = watch()
-                let r
-                try {
-                    r = await settle(WBatch([
-                        { settings: { logFd: path.join(fd, name), logWhenSuccess: true } },
-                        { prog: 'node', args: '-v' },
-                    ]))
-                    await yieldLoop()
-                }
-                finally {
-                    w.restore()
-                }
-                assert.ok(r.state === 'resolved' && r.value.length === 2, `[${name}] 工作結果須照常 resolve, 實際 ${r.state}`)
-                assert.strict.deepEqual(w.errs, ['failed to output success: invalid fp: must not contain a name that is reserved on Windows or ends with a dot or space'], `[${name}]`)
-                assert.strict.deepEqual(w.unhandled, [])
-            }
-            assert.strict.deepEqual(fs.readdirSync(fd), [], '不得建立任何資料夾')
         })
 
         it('錯誤路徑寫 log 失敗: 工作之 reject 原值照常傳出(不被寫 log 之錯誤取代), 不懸置', async function() {
@@ -946,10 +992,15 @@ describe('WBatch(src)', function() {
                     { settings: { logFd: fdLog, logWhenSuccess: true } },
                     progMakeFile(fdLog),
                 ]))
-                //錯誤路徑: 以 logFd 之祖先為既有檔案(入口檢測不判), 使寫 error log 失敗而須回報
-                let fpFile = path.join(fd, 'afile.txt')
-                fs.writeFileSync(fpFile, 'x')
-                r2 = await settle(WBatch([{ settings: { logFd: path.join(fpFile, 'sub') } }, revoked()]))
+                //錯誤路徑: logFd 通過入口檢測後, 於讀取其後之項目時才變為檔案, 使寫 error log 失敗而須回報
+                let fdLog2 = path.join(fd, 'logs2')
+                let hostile = new Proxy({}, {
+                    get() {
+                        fs.writeFileSync(fdLog2, 'x')
+                        throw new TypeError('hostile entry')
+                    },
+                })
+                r2 = await settle(WBatch([{ settings: { logFd: fdLog2 } }, hostile]))
                 await yieldLoop()
             }
             finally {
@@ -1236,7 +1287,7 @@ describe('WBatch(src)', function() {
                     restore()
                 }
                 assert.ok(r.state === 'rejected', `[${tail}] 須 reject, 實際 ${r.state}`)
-                assert.strict.equal(r.reason, 'invalid settings.logFd: must be a folder path, not an existing file', `[${tail}]`)
+                assert.strict.equal(r.reason, 'invalid settings.logFd: must be under a folder', `[${tail}]`)
                 assert.ok(!fs.existsSync(fpMark), `[${tail}] 工作不得被執行`)
             }
         })
@@ -1245,9 +1296,22 @@ describe('WBatch(src)', function() {
             let fd = mkdir('tailok')
             fs.mkdirSync(path.join(fd, 'dir'))
             fs.writeFileSync(path.join(fd, 'a'), 'x')
-            for (let v of [`${fd}/dir/`, `${fd}/dir/.`, `${fd}/dir/..`, path.parse(fd).root, '.', '..', './', './.', `${fd}/a.b`]) {
+            for (let v of [`${fd}/dir/`, `${fd}/dir/.`, `${fd}/dir/..`, path.parse(fd).root, path.sep, '.', '..', './', './.', `${fd}/a.b`]) {
                 let r = await settle(WBatch([{ settings: { logFd: v } }]))
                 assert.ok(r.state === 'resolved', `[${v}] 實際 ${r.state} ${r.reason}`)
+            }
+        })
+
+        it('Windows: 只有兩個反斜線、只有一個斜線者寫不出 log, 於入口拒絕, 工作未執行', async function() {
+            if (process.platform !== 'win32') {
+                this.skip()
+            }
+            let fpMark = path.join(mkdir('tailroot'), 'mark.txt')
+            for (let v of ['\\\\', '/']) {
+                let r = await settle(WBatch([{ settings: { logFd: v } }, progMark(fpMark)]))
+                assert.ok(r.state === 'rejected', `[${v}] 須 reject, 實際 ${r.state}`)
+                assert.strict.equal(r.reason, 'invalid settings.logFd: must be a file path', `[${v}]`)
+                assert.ok(!fs.existsSync(fpMark), `[${v}] 工作不得被執行`)
             }
         })
 
@@ -1317,12 +1381,23 @@ describe('WBatch(src)', function() {
 
         it('settings 給了而非物件: reject 固定訊息, 一個程式都不執行', async function() {
             let fpMark = path.join(mkdir('nonobj'), 'mark.txt')
-            for (let settings of [123, 0, 'x', '', true, false, [], [{ logFd: 'x' }], () => {}, new Map()]) {
+            class Settings {}
+            for (let settings of [123, 0, 'x', '', true, false, [], [{ logFd: 'x' }], () => {}, new Map(), new Date(), new Settings()]) {
                 let r = await settle(WBatch([progMark(fpMark), { settings }]))
                 assert.ok(r.state === 'rejected', `${String(settings)}: 須 reject, 實際 ${r.state}`)
                 assert.strict.equal(r.reason, 'invalid inp[1].settings: must be an object')
             }
             assert.ok(!fs.existsSync(fpMark), '工作不得被執行')
+        })
+
+        it('settings 為無原型或帶 Symbol.toStringTag 之一般物件: 照常為設定項', async function() {
+            let fd = mkdir('plainobj')
+            for (let [name, base] of [['noproto', Object.create(null)], ['tagged', { [Symbol.toStringTag]: 'Settings' }]]) {
+                let fdLog = path.join(fd, name)
+                let r = await settle(WBatch([{ settings: Object.assign(base, { logFd: fdLog, logWhenSuccess: true }) }]))
+                assert.ok(r.state === 'resolved', `${name}: 實際 ${r.state} ${r.reason}`)
+                assert.strict.equal(listLogs(fdLog).length, 1, name)
+            }
         })
 
         it('settings 或 prog 為 undefined、null 視為未給: 照常為工作項或設定項', async function() {
@@ -1506,6 +1581,31 @@ describe('WBatch(src)', function() {
             ]))
             assert.ok(r.state === 'resolved', `實際 ${r.state}`)
             assert.strict.deepEqual(r.value.slice(0, 2).map((v) => v.trim()), ['bytes=0', 'next'])
+        })
+
+        it('timeout 為數字字串者與同值之數字相同: 照常限時', async function() {
+            let r = await settle(WBatch(['400', 400].map((timeout) => ({ prog: 'node', args: ['-e', 'setInterval(() => {}, 1000)'], timeout }))))
+            assert.strict.deepEqual(r.value.slice(0, 2), ['timeout[400ms]:\n', 'timeout[400ms]:\n'])
+        })
+
+        it('timeout 之上限為 2147483647: 恰為上限者照用, 超過者(含數字字串)視為未給而不限時', async function() {
+            //實際採用之時限以 execProcess 所起計時器之延遲認定: 未限時者不起計時器
+            let vs = [2147483647, '2147483647', 2147483648, '2147483648', 3000000000]
+            let ori = globalThis.setTimeout
+            let delays = []
+            let r
+            try {
+                globalThis.setTimeout = (f, ms, ...rest) => {
+                    delays.push(ms)
+                    return ori(f, ms, ...rest)
+                }
+                r = await settle(WBatch(vs.map((timeout, i) => ({ ...progEcho(`u${i}`), timeout }))))
+            }
+            finally {
+                globalThis.setTimeout = ori
+            }
+            assert.strict.deepEqual(r.value.slice(0, 5).map((v) => v.trim()), ['u0', 'u1', 'u2', 'u3', 'u4'])
+            assert.strict.deepEqual(delays.filter((ms) => ms > GUARD_MS), [2147483647, 2147483647])
         })
 
         it('timeout 未給或無效(0、負數、非數字、Infinity)者不限時', async function() {
