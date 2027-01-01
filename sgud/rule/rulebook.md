@@ -154,6 +154,28 @@
 
 - 測試:`test/unit-WBatch.test.mjs` 之 `R9 行內輸入於呼叫當下讀為快照`(改值、刪鍵、補鍵、每鍵一次、空位).
 
+## R10 路徑與工作目錄於呼叫當下定案
+
+- 規格來源:跨套件規格「輸入參數之檢測機制」V25(相對路徑於檢測之後、任何等待之前定案);呼叫端於批次執行期間切換工作目錄者,不得改變讀寫何處、於何處執行.
+- 規則:
+  1. `WBatch()` 返回 Promise 之前取得 `process.cwd()`,各工作項之程式皆以其為 `opt.cwd` 執行(`prog` 與 `args` 之相對路徑依之);取不到(目錄已被刪除)者不給 `cwd`.
+  2. `logFd` 之相對路徑於 `readItem` 套用當下經 `toAbsFd` 接上工作目錄;寫 log 只用該值.
+  3. 設定檔路徑與其內容於第一個等待之前同步讀完(`readSetting` 為同步函數),故其相對路徑不需轉換.
+  4. **`toAbsFd` 只做字串相接**:不以 `path.join`、`path.resolve` 處理使用端所給之部分(其以字面化簡 `..`,遇連結會指到另一處,見 R3 第 1-2 點);`path.resolve` 只用於求基準(`.`、Windows 之磁碟代號 `D:`、根 `\`),其結果為工作目錄本身,不含使用端之片段.完整路徑與取不到工作目錄者原樣.
+- 取捨:不以 `path.resolve(logFd)` 一次到位(會化簡 `..`);也不改在寫 log 時 `chdir`(行程層級之狀態,影響他處).
+- 已知限制:工作目錄本身含僅能以 `\\?\` 建立之名稱(Windows:以點或空白結尾之段、保留裝置名)或孤立代理碼元者,定案後之絕對路徑會被 wsemi `fsCreateFile` 之字面檢查拒收(依 R2 只回報),改前以相對路徑寫入可成.
+- 盤點:`git grep -nE "process\.cwd\(|toAbsFd\(|readSetting\(|cwd," -- src`(判準:`process.cwd(` 1 處(WBatch 入口);`toAbsFd(` 定義 1 處、使用 1 處;`readSetting(` 定義 1 處、使用 1 處且無 `await`;`cwd,` 於工作項之 `opt`).
+
+  | 站點 | 判準 |
+  |---|---|
+  | `WBatch` 入口取 `cwd`,經工作項之 `opt.cwd` 傳給 `execProcess` | 已套 |
+  | `readItem` 之 `cfg.logFd = toAbsFd(getFdPre(_logFd))` | 已套 |
+  | `readSetting`(設定檔路徑) | 刻意不套(同步讀完,無等待) |
+  | `logMsg`(寫 log 與其 `console.log` 之絕對路徑) | 已套(只用 `cfg.logFd`) |
+  | `src/compile.mjs`(命令列引數之設定檔路徑) | 刻意不套(直接交 `WBatch`,同上) |
+
+- 測試:`test/unit-cwd.test.mjs`(子行程於呼叫後立即切換工作目錄:相對 `logFd` 之 6 種寫法、設定檔、相對之 `prog`、error log、絕對路徑、取不到工作目錄)、`test/unit-abspath.test.mjs`(`toAbsFd` 之 win32 與 posix 轉換,以注入 `path` 與替換 `process.cwd` 驗).
+
 ## 執行指令
 
 - 全套:`npm test`(`mocha --parallel "test/*.test.mjs" --timeout 180000`);只跑本套件之 `src` 測試:`node node_modules/mocha/bin/mocha.js --no-parallel test/unit-WBatch.test.mjs test/api-cli.test.mjs`(不需 `bin/wbat.exe`).

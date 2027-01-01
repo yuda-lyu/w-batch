@@ -17,11 +17,13 @@ await rollupFiles({ //rollupFiles預設會clean folder故得放第1個
         'path': 'path',
         'fs': 'fs',
         'child_process': 'child_process',
+        'os': 'os',
     },
     external: [
         'path',
         'fs',
         'child_process',
+        'os',
     ],
 })
 
@@ -35,11 +37,13 @@ await rollupFile({
         'path': 'path',
         'fs': 'fs',
         'child_process': 'child_process',
+        'os': 'os',
     },
     external: [
         'path',
         'fs',
         'child_process',
+        'os',
     ],
     runin: 'nodejs',
 })

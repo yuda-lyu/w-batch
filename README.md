@@ -81,7 +81,7 @@ The input must be a non-empty array, whether it is given inline or read from the
 
 An item whose `settings` is given (not `undefined` or `null`) is a setting item. If `settings` is not a plain object (an array, a function or an instance of a class is not one), or the same item also has a `prog`, the call rejects with `invalid inp[<index>].settings: must be an object` or `invalid inp[<index>]: must not have both settings and prog` before any program runs.
 
-An inline array is read completely when `WBatch` is called. Changing the array or its items afterwards does not affect the running batch.
+An inline array is read completely when `WBatch` is called, and so is a settings file. Changing the array, its items or the file afterwards does not affect the running batch.
 
 ### Program items
 
@@ -93,6 +93,8 @@ An inline array is read completely when `WBatch` is called. Changing the array o
 | `timeout` | none (no limit) | Time limit in milliseconds: a number greater than 0 and at most 2147483647, or such a number as a decimal string (`'5000'`). A program that takes longer is ended together with the programs it started, `timeout[<ms>ms]:` and its output so far are added to the result, and the next item runs. Any other value, including a larger number, is ignored (no limit). |
 
 A program gets no input: its standard input is closed right after it starts, so a program that reads standard input until it ends finishes normally. The batch waits for every program to finish; give an item that may never finish a `timeout`.
+
+Every program runs in the working directory that the process has when `WBatch` is called; a relative `prog` and relative paths in `args` are resolved there. Changing the working directory of the process while the batch runs has no effect.
 
 Programs are started directly, without a shell. When one cannot be started, the text added to the result starts with `spawn[<code>]:`. In two cases a last line tells the reason: the program was not found (`program not found …`; code `ENOENT`), or it was found but cannot be started this way (`program cannot be run directly …`; codes `EACCES`, `EFTYPE` and `EINVAL`). With any other code, such as `EMFILE`, there is no such line. On Windows, `.bat` and `.cmd` files, including `npm`, cannot be started directly. Run them with `cmd` and `/c`; `call` keeps paths and arguments with spaces intact:
 
@@ -109,7 +111,7 @@ Settings belong to the call that received them: nothing is kept for later calls,
 
 | key | default | description |
 |---|---|---|
-| `logFd` | none (no log is written) | Folder for the log files `success-<time>.log` and `error-<time>.log`, created if missing. A relative path is resolved from the working directory of the process, so give an absolute path when the batch is started by a scheduler. Once given (not `undefined` or `null`), it must be a folder that can hold a log file; otherwise the call rejects (see Check of the log folder). |
+| `logFd` | none (no log is written) | Folder for the log files `success-<time>.log` and `error-<time>.log`, created if missing. A relative path is resolved from the working directory that the process has when `WBatch` is called (changing it later has no effect), so give an absolute path when the batch is started by a scheduler. Once given (not `undefined` or `null`), it must be a folder that can hold a log file; otherwise the call rejects (see Check of the log folder). |
 | `logWhenSuccess` | `false` | Write the success log. A non-boolean value is ignored. |
 | `logWhenError` | `true` | Write the error log when the call rejects. A non-boolean value is ignored. |
 
@@ -137,6 +139,10 @@ Writing a log file never changes the result of the batch: the programs have alre
 When a call rejects because a later setting item is invalid (for example a bad `logFd`), the error log is still written to the folder of a valid `logFd` given earlier in the same call, unless `logWhenError` is `false`. A `logWhenError` in the invalid item itself counts too.
 
 ## Breaking changes
+### Later than 1.0.100
+- A relative `logFd` is resolved against the working directory at the time `WBatch` is called. Before, it was resolved when the log was written, after all programs had run, so `process.chdir` in between sent the log elsewhere.
+- All programs run in the working directory at the time `WBatch` is called. Before, each ran in the directory that was current when it started.
+
 ### Later than 1.0.99
 - A `logFd` that cannot hold a log file now rejects before any program runs (see Check of the log folder). Before, only a value that is not a non-empty string, a NUL character and an existing file were rejected. New are: a folder above it is a file; it leads through a link to something that does not exist; a part made only of spaces; and on Windows a part that ends with a dot or a space, a reserved device name without an extension, or one of the characters `<>:"|?*`. Correct the `logFd`.
 - The text for a `logFd` that is an existing file is now `invalid settings.logFd: must be under a folder`. Before, it was `invalid settings.logFd: must be a folder path, not an existing file`.

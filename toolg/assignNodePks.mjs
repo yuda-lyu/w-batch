@@ -1,6 +1,6 @@
 import fs from 'fs'
 
-//因rollup轉譯出iife檔須由外部環境提供path,fs,child_process, 此時預設node執行環境下沒法提供, 得通過require取得, 故直接修改轉譯後程式碼
+//因rollup轉譯出iife檔須由外部環境提供path,fs,child_process,os, 此時預設node執行環境下沒法提供, 得通過require取得, 故直接修改轉譯後程式碼
 
 let fpIn = `./dist/compile.iife.js`
 let fpOut = `./dist/wbat.iife.js` //提供給sea-config.json, 之後才再給node sea編譯
@@ -26,6 +26,7 @@ let to = ts
 to = to.replace(`path`, `require('path')`)
 to = to.replace(`fs`, `require('fs')`)
 to = to.replace(`child_process`, `require('child_process')`)
+to = to.replace(`os`, `require('os')`)
 
 //replace
 c = c.replace(ti, to)
